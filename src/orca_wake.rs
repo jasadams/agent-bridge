@@ -11,9 +11,11 @@
 //! to run a program of its choosing or to read the broker's environment.
 use anyhow::{Result, bail, ensure};
 use std::{
+    collections::VecDeque,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -108,6 +110,81 @@ pub fn wake(cli: &Path, from: &str, to: &str, note: Note, deadline: Duration) ->
             bail!("orca did not answer within {} s", deadline.as_secs());
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What to do with the outcome of one wake, for each message it covers.
+pub type Done = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+struct Job {
+    cli: PathBuf,
+    from: String,
+    to: String,
+    note: Note,
+    done: Vec<Done>,
+}
+
+#[derive(Default)]
+struct State {
+    waiting: VecDeque<Job>,
+    running: bool,
+}
+
+/// Every wake the broker sends goes through one of these, so a flood of messages cannot start
+/// a flood of Orca processes. One worker runs the wakes one at a time. A wake that is still
+/// waiting for its turn covers every later message for the same recipient (the note only says
+/// that the inbox has a message, and it is sent after they are stored), so a recipient has at
+/// most one wake running and one waiting, whatever the number of messages.
+#[derive(Default)]
+pub struct Wakes {
+    state: Mutex<State>,
+}
+
+impl Wakes {
+    /// Queue a wake, or add `done` to the waiting wake for the same recipient and note.
+    /// Returns at once; `done` runs on the worker thread when the wake has been sent or failed.
+    pub fn submit(self: &Arc<Self>, cli: &Path, from: &str, to: &str, note: Note, done: Done) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(job) = state
+            .waiting
+            .iter_mut()
+            .find(|job| job.to == to && job.note == note && job.cli == cli)
+        {
+            job.done.push(done);
+            return;
+        }
+        state.waiting.push_back(Job {
+            cli: cli.to_path_buf(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            note,
+            done: vec![done],
+        });
+        if !state.running {
+            state.running = true;
+            let wakes = self.clone();
+            std::thread::spawn(move || wakes.drain());
+        }
+    }
+
+    fn drain(&self) {
+        loop {
+            let job = {
+                let mut state = self.state.lock().unwrap();
+                match state.waiting.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        state.running = false;
+                        return;
+                    }
+                }
+            };
+            let result = wake(&job.cli, &job.from, &job.to, job.note, DEADLINE)
+                .map_err(|error| format!("{error:#}"));
+            for done in job.done {
+                done(result.clone());
+            }
+        }
     }
 }
 

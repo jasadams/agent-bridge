@@ -33,7 +33,8 @@ agent-bridge hooks install
 ```
 
 Review and trust those hooks through Codex's normal `/hooks` flow. Discovery and
-receiving messages do not depend on trusting the optional hooks. See the
+receiving messages through the native daemon do not depend on trusting the optional hooks;
+reaching a Codex chat running in Orca does (see "Codex chats in Orca" below). See the
 [official Codex documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 for MCP client configuration.
 
@@ -126,18 +127,30 @@ chat in Orca with a note to read its Agent Bridge inbox; the message is in its i
 state:** `delivered` would claim an acceptance by the recipient client that the bridge never
 sees. If the wake failed (`orca: wake failed: <reason>; ... nothing told the chat`) or could
 not be sent, the message stays `pending` and is still readable in the inbox. A board message
-input for such a chat is accepted and follows the same rules. `retry --allow-duplicate` on the Unknown message wakes the chat again. If the broker stops while a wake
+input for such a chat is accepted and follows the same rules. Wakes are bounded: one worker sends them one at a time (a wake still waiting for its turn covers
+every later message for the same chat, since the note says only that the inbox has a message and
+is sent after they are stored), so a chat has at most one wake running and one waiting and a
+flood of messages cannot start a flood of Orca processes; each covered message still settles on
+its own. A message left Pending by `orca: cannot wake` or `orca: wake failed` is recovered by
+sending again (a later message from a bound sender wakes the chat, and the agent reads the whole
+inbox), or cancelled: `retry` accepts only failed, blocked or Unknown messages. A message from a
+remote peer to a Codex session with an Orca chat recorded is held with the `held:` text, not woken.
+`retry --allow-duplicate` on the Unknown message wakes the chat again. If the broker stops while a wake
 is being sent, the message is settled on the next start as Unknown with the detail `orca: the
 broker stopped while waking ...`. A message waiting in `orca:` state is never claimed for
-delivery, so it does not count toward the session's 64 pending deliveries (it still counts
-toward the shared 1000-message queue). If the hook cannot reach the broker when a Codex session
+delivery, but it counts toward the session's 64 pending deliveries and the shared 1000-message
+queue like any other unclaimed Codex message, so a sender that cannot wake the chat cannot flood
+it either. If the hook cannot reach the broker when a Codex session
 starts, the registration context is still given and the failure is printed on stderr; what was
 recorded before is kept. A Codex chat started without a
 trusted hook is not an Orca chat to the bridge and keeps the refuse and held rules above.
 
 Recording the Orca chat adds one table (`codex_orca`, schema version 23); a binary older than
 this version refuses the newer database, so rolling back needs the backup the update makes.
-The trust note under "Waking an Orca chat" below applies unchanged.
+The trust note under "Waking an Orca chat" below applies unchanged: the Orca chat is recorded by a
+request any process running as the same user can make, as for Claude, so such a process can also
+point a wake at another Orca chat. A stale row (a crashed chat) makes Orca refuse the wake; the
+message then shows `orca: wake failed: ...` and stays Pending.
 
 On Codex 0.165.0, verified active threads that support direct input receive peer
 handoffs through their current turn's native steer path. Idle or unsupported-capability
@@ -184,7 +197,7 @@ refused when the session has no binding.
 when someone types in it. When the start hook runs inside Orca, it reports the session's
 Orca ID (`ORCA_AGENT_SESSION_ID`) in the same bind request, and the broker keeps it if it is
 a UUID. When a message is held for a session with a recorded Orca ID, and the sender is
-itself a bound Claude session running in Orca, the broker runs the installed Orca CLI,
+itself a bound Claude or Codex session running in Orca, the broker runs the installed Orca CLI,
 `/Applications/Orca.app/Contents/Resources/bin/orca orchestration send --from <sender's
 Orca ID> --to <recipient's Orca ID>`, once per outage (10 s limit, whole process group
 ended on timeout, off the database lock; the next send retries only if the call failed).

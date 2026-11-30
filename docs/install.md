@@ -35,9 +35,11 @@ loopback `url` and paste its separate access token. The private link uses a frag
 that the page immediately removes; treat the complete link like a password. See
 [web access](web.md#browser-access). Peer networking and web
 access remain independently controlled. A fresh installation enables neither peer networking nor the web interface.
-Open an existing Codex or Claude session to use native delivery. Claude registration
+Open an existing Codex or Claude session to use native delivery. Claude and Codex registration
 hooks can be installed separately with `agent-bridge hooks install`; hook trust and
-native permissions remain your choices.
+native permissions remain your choices. A Codex chat running in Orca is reached only after
+you trust the Agent Bridge hook once with `/hooks` in Codex (see
+[native sessions](native-sessions.md#codex-chats-in-orca)).
 
 ## Agent tools
 

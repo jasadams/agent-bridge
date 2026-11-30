@@ -93,6 +93,7 @@ pub struct Broker {
     pub(crate) wake: Arc<Notify>,
     /// Claude sessions an Orca wake was requested for and that have not bound a socket since.
     orca_wakes: Arc<Mutex<std::collections::HashSet<String>>>,
+    wakes: Arc<crate::orca_wake::Wakes>,
     /// The Orca CLI a wake runs. The installed one; a test substitutes a script.
     pub(crate) orca_cli: PathBuf,
     pub(crate) network_wake: Arc<Notify>,
@@ -380,6 +381,7 @@ impl Broker {
             web_control: Arc::new(Mutex::new(crate::web::Control::default())),
             wake: Arc::new(Notify::new()),
             orca_wakes: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            wakes: Arc::default(),
             orca_cli: crate::orca_wake::default_cli(),
             network_wake: Arc::new(Notify::new()),
             pairing_notifications: Arc::new(Mutex::new(
@@ -471,26 +473,23 @@ impl Broker {
         }
     }
 
-    /// Send the wake on its own thread, off the database lock, and hand the outcome to `done`.
-    /// The one place a wake is run, whoever it wakes.
+    /// Queue the wake with the one wake worker (see `orca_wake::Wakes`), off the database lock,
+    /// and hand the outcome to `done`. The one place a wake is run, whoever it wakes.
     fn spawn_wake(
         &self,
         from: String,
         to: String,
         note: crate::orca_wake::Note,
-        done: impl FnOnce(&Broker, Result<()>) + Send + 'static,
+        done: impl FnOnce(&Broker, Result<(), String>) + Send + 'static,
     ) {
         let broker = self.clone();
-        std::thread::spawn(move || {
-            let result = crate::orca_wake::wake(
-                &broker.orca_cli,
-                &from,
-                &to,
-                note,
-                crate::orca_wake::DEADLINE,
-            );
-            done(&broker, result);
-        });
+        self.wakes.submit(
+            &self.orca_cli,
+            &from,
+            &to,
+            note,
+            Box::new(move |result| done(&broker, result)),
+        );
     }
 
     /// A new message was accepted for a Claude session whose socket is gone. Say whether its
@@ -546,7 +545,7 @@ impl Broker {
                     Err(error) => {
                         // A later send may try again.
                         broker.orca_wakes.lock().unwrap().remove(&session);
-                        format!("wake failed: {error:#}")
+                        format!("wake failed: {error}")
                     }
                 };
                 if let Err(error) = broker.db.lock().unwrap().offline_note(&id, &note) {
@@ -773,7 +772,7 @@ impl Broker {
                 Err(error) => db.orca_note(
                     &id,
                     &format!(
-                        "{} wake failed: {error:#}; the message is in the recipient's inbox (list_messages) but nothing told the chat",
+                        "{} wake failed: {error}; the message is in the recipient's inbox (list_messages) but nothing told the chat",
                         crate::clients::codex::ORCA_PREFIX
                     ),
                 ),
@@ -4274,10 +4273,10 @@ mod machine_tests {
     }
 
     /// Retrying the Unknown message wakes the chat again rather than leaving it marked held for a
-    /// daemon that never lists the chat; messages that are not claimed for delivery do not use up
-    /// the session's 64 pending deliveries.
+    /// daemon that never lists the chat; messages nothing can wake count toward the session's 64
+    /// pending deliveries.
     #[tokio::test]
-    async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_do_not_fill_the_session() {
+    async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_count_toward_the_session_cap() {
         let directory = tempfile::tempdir().unwrap();
         let (mut bound, calls, sender, recipient) = orca_codex_fixture(directory.path());
         let cli = bound.broker.orca_cli.clone();
@@ -4298,11 +4297,6 @@ mod machine_tests {
         );
         wait_for_state(broker, &id, "unknown");
         assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
-        // Messages nothing can wake stay queued, and 70 of them do not fill the session.
-        for index in 0..70 {
-            let stored = send_to(broker, "user", &recipient, &format!("u{index}"));
-            assert_eq!(stored["state"], "pending", "{stored}");
-        }
         // A retry whose wake cannot be sent says why and leaves the message pending.
         bound.broker.orca_cli = directory.path().join("no-such-orca");
         let again = bound
@@ -4321,6 +4315,162 @@ mod machine_tests {
             "{again}"
         );
         bound.broker.orca_cli = cli;
+        // Messages nothing can wake stay queued and count toward the session's 64 pending
+        // deliveries like any other unclaimed Codex message: the 65th is refused.
+        for index in 0..63 {
+            let stored = send_to(&bound.broker, "user", &recipient, &format!("u{index}"));
+            assert_eq!(stored["state"], "pending", "{stored}");
+        }
+        let full = bound
+            .broker
+            .request(Request::Send {
+                id: uuid::Uuid::new_v4().to_string(),
+                sender: "user".into(),
+                recipient: recipient.clone(),
+                body: "one too many".into(),
+                parent: None,
+            })
+            .unwrap_err();
+        assert!(
+            format!("{full:#}").contains("Codex session is full"),
+            "{full:#}"
+        );
+    }
+
+    /// A recording stub that takes a moment per call and notes how many calls overlap.
+    fn slow_orca(directory: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = directory.join("bin/orca");
+        let log = directory.join("orca-log");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho start >> {log}\nsleep 0.3\necho end >> {log}\nexit 0\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        log
+    }
+
+    /// A flood of messages from a bound sender to a Codex chat in Orca makes a bounded number of
+    /// Orca processes, never more than one at a time, whatever the count; every accepted message
+    /// is stored and readable in the inbox, and the rest are refused by the session's cap.
+    #[tokio::test]
+    async fn a_flood_to_a_codex_chat_in_orca_makes_a_bounded_number_of_wakes() {
+        let directory = tempfile::tempdir().unwrap();
+        let (bound, _calls, sender, recipient) = orca_codex_fixture(directory.path());
+        let log = slow_orca(directory.path());
+        let broker = &bound.broker;
+        codex_hook(broker, CODEX_SESSION, Some(CODEX_ORCA));
+        let mut accepted = Vec::new();
+        let mut last = 0;
+        for index in 0..1500 {
+            let result = broker.request(Request::Send {
+                id: uuid::Uuid::new_v4().to_string(),
+                sender: sender.clone(),
+                recipient: recipient.clone(),
+                body: format!("flood-{index}"),
+                parent: None,
+            });
+            match result {
+                Ok(sent) => {
+                    accepted.push(sent["id"].as_str().unwrap().to_owned());
+                    last = index;
+                }
+                Err(error) => assert!(
+                    format!("{error:#}").contains("Codex session is full")
+                        || format!("{error:#}").contains("Queue is full"),
+                    "{error:#}"
+                ),
+            }
+        }
+        assert!(!accepted.is_empty());
+        for id in &accepted {
+            wait_for_state(broker, id, "unknown");
+        }
+        let log = std::fs::read_to_string(&log).unwrap();
+        let (mut running, mut peak, mut calls) = (0, 0, 0);
+        for line in log.lines() {
+            if line == "start" {
+                running += 1;
+                calls += 1;
+                peak = peak.max(running);
+            } else {
+                running -= 1;
+            }
+        }
+        assert_eq!(peak, 1, "wakes must not overlap: {log}");
+        assert!(
+            calls <= 20 && calls < accepted.len(),
+            "{calls} wakes for {} messages",
+            accepted.len()
+        );
+        // Every accepted message is stored and readable by the recipient.
+        let history = broker
+            .request(Request::History {
+                agent: Some(recipient.clone()),
+                limit: 100,
+            })
+            .unwrap()
+            .to_string();
+        assert!(
+            history.contains(&format!("flood-{last}")),
+            "the newest accepted message is readable"
+        );
+    }
+
+    /// A Codex chat in Orca is a sender kind of its own for a wake to a Claude chat; an
+    /// OpenCode or Inbox sender is told it cannot wake; and when the daemon later lists a
+    /// session whose message was left waiting with `orca:`, the dispatcher claims it.
+    #[tokio::test]
+    async fn codex_senders_wake_claude_and_other_senders_cannot_and_a_listed_session_is_claimed() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut bound =
+            Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
+        let (cli, calls) = fake_orca(directory.path());
+        bound.broker.orca_cli = cli;
+        let broker = &bound.broker;
+        // Codex chat in Orca -> Claude chat in Orca.
+        let other = "33333333-4444-4555-8666-777777777777";
+        codex_hook(broker, other, Some(SENDER_ORCA));
+        let (old, old_listener) = claude_listener(directory.path(), "old.sock");
+        let claude = bind_claude(broker, RECIPIENT_SESSION, &old);
+        bind_in_orca(broker, RECIPIENT_SESSION, &old, RECIPIENT_ORCA);
+        drop(old_listener);
+        std::fs::remove_file(&old).unwrap();
+        let sent = send_to(broker, &format!("codex-{other}"), &claude, "from codex");
+        wait_for_detail(broker, sent["id"].as_str().unwrap(), "wake requested");
+        let recorded = std::fs::read_to_string(&calls).unwrap();
+        assert!(
+            recorded.contains(&format!("--from orca_session_id:{SENDER_ORCA}")),
+            "{recorded}"
+        );
+        assert!(
+            recorded.contains(&format!("--to orca_session_id:{RECIPIENT_ORCA}")),
+            "{recorded}"
+        );
+        // An Inbox sender (the board's `user`) cannot wake a Codex chat in Orca.
+        codex_hook(broker, CODEX_SESSION, Some(CODEX_ORCA));
+        let from_inbox = send_to(broker, "user", &format!("codex-{CODEX_SESSION}"), "inbox");
+        assert!(
+            from_inbox["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("orca: cannot wake"),
+            "{from_inbox}"
+        );
+        // The daemon lists the session later: the waiting message is claimed for delivery.
+        broker.codex_state.observe_loaded(&[CODEX_SESSION]);
+        let readiness = broker.native_readiness();
+        let claimed = broker
+            .db
+            .lock()
+            .unwrap()
+            .claim_excluding_codex(&[], Some(&readiness))
+            .unwrap();
+        assert_eq!(claimed.unwrap().0.id, from_inbox["id"].as_str().unwrap());
     }
 
     /// A broker that stopped while a wake was being sent settles the message on restart: the
