@@ -250,7 +250,7 @@ mod tests {
             dir.path(),
             &format!("sleep 30 &\necho $! > {pid}\nwait", pid = pid.display()),
         );
-        let error = wake(&cli, "a", "b", Note::Resume, Duration::from_millis(500)).unwrap_err();
+        let error = wake(&cli, "a", "b", Note::Resume, Duration::from_millis(3000)).unwrap_err();
         assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
         let child: i32 = std::fs::read_to_string(&pid)
             .unwrap()
