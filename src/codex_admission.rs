@@ -35,8 +35,10 @@ pub(crate) fn check(
     // Captured provider is immutable across alias replacement. Older unknown
     // provenance counts conservatively, but is never silently rewritten.
     // Bound actual delivery work, not retained history or ambiguous attempts.
-    // Uncertain attempts are never automatically replayed and consume no worker.
-    let pending: i64 = conn.query_row("SELECT count(*) FROM messages m JOIN message_context c ON c.id=m.id WHERE NOT EXISTS(SELECT 1 FROM outbound_transfers o WHERE o.id=m.id) AND m.recipient_session=?1 AND (?2 IS NULL OR m.id<>?2) AND (json_extract(c.destination,'$.provider')='codex' OR json_extract(c.destination,'$.provider') IS NULL) AND m.state IN('queued','sending')", params![session,exclude], |r| r.get(0))?;
+    // Uncertain attempts are never automatically replayed and consume no worker. A message for a
+    // Codex chat in Orca counts only while its wake is waiting or running; once the wake could not
+    // be sent it is only a stored message that nothing will work on, and it is not counted here.
+    let pending: i64 = conn.query_row("SELECT count(*) FROM messages m JOIN message_context c ON c.id=m.id WHERE NOT EXISTS(SELECT 1 FROM outbound_transfers o WHERE o.id=m.id) AND m.recipient_session=?1 AND (?2 IS NULL OR m.id<>?2) AND (json_extract(c.destination,'$.provider')='codex' OR json_extract(c.destination,'$.provider') IS NULL) AND m.state IN('queued','sending') AND NOT (m.state='queued' AND coalesce(m.detail,'') LIKE 'orca:%' AND m.detail<>?3)", params![session,exclude,crate::clients::codex::ORCA_WAKING], |r| r.get(0))?;
     if pending >= 64 {
         return Err(Capacity("Codex session is full (64 pending deliveries across aliases); wait for pending work before sending or retrying").into());
     }

@@ -284,7 +284,10 @@ message persistence, delivery, CLI output and access checks are unchanged.
   Codex session the connected native daemon completely lists as absent fails this way with
   `Recipient … is not reachable`. A send held because the daemon is not connected or its
   session list is not complete returns `pending` with a detail starting `held:` (see
-  [native sessions](native-sessions.md)); it is delivered when the session appears.
+  [native sessions](native-sessions.md)); it is delivered when the session appears. A send to a
+  Codex chat running in Orca returns `pending` with a detail starting `orca:` (the chat is
+  woken and reads the message with `list_messages`; `get_message` later shows `unknown` once
+  the wake is sent).
 - Subscriptions retain the effective `events` and complete `agents` snapshot, including in compact results.
   Pairing tools retain the exchange ID, verification state, invitation link and
   expiry needed for the next action; sharing returns the peer, agent and requested

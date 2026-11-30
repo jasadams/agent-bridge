@@ -170,6 +170,15 @@ impl Db {
             tx.execute("UPDATE opencode_deliveries SET phase='uncertain' WHERE phase='dispatched' AND id IN (SELECT id FROM messages WHERE state='uncertain')", [])?;
             tx.commit()?;
         }
+        // A wake the broker was sending when it stopped: whether the chat was told is unknown.
+        conn.execute(
+            "UPDATE messages SET state='uncertain',detail=?1,updated=?2 WHERE state='queued' AND detail=?3",
+            params![
+                crate::clients::codex::ORCA_INTERRUPTED,
+                now(),
+                crate::clients::codex::ORCA_WAKING
+            ],
+        )?;
         conn.execute("UPDATE messages SET state='failed', detail='Event subscription expired on broker restart; resubscribe for a fresh snapshot' WHERE state='queued' AND id IN (SELECT id FROM message_context WHERE json_extract(destination,'$.event_control') IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM opencode_deliveries d WHERE d.id=messages.id AND d.phase<>'queued')", [])?;
         Ok(Self { conn })
     }
@@ -655,6 +664,56 @@ impl Db {
             )
             .optional()?
             .flatten())
+    }
+
+    /// Record, or with `None` (or anything that is not a well-formed Orca ID) clear, the Orca
+    /// chat a Codex thread runs in. The thread's start hook replaces whatever an earlier start
+    /// or a crashed chat left, and its end hook clears it.
+    pub(crate) fn codex_orca_set(&self, session: &str, orca_session: Option<&str>) -> Result<()> {
+        crate::clients::validate_session(&Provider::Codex, session)?;
+        match orca_session.filter(|id| crate::orca_wake::valid_session(id)) {
+            Some(orca) => self.conn.execute(
+                "INSERT INTO codex_orca(session,orca_session) VALUES(?1,?2)
+                 ON CONFLICT(session) DO UPDATE SET orca_session=excluded.orca_session",
+                params![session, orca],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM codex_orca WHERE session=?", [session])?,
+        };
+        Ok(())
+    }
+
+    /// The Orca chat recorded for a Codex thread, if its start hook reported one.
+    pub(crate) fn codex_orca(&self, session: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT orca_session FROM codex_orca WHERE session=?",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Settle a message stored for a Codex chat in Orca once its wake has been sent: the bridge
+    /// cannot see whether the agent read it, so it is Unknown. Only a message still waiting for
+    /// its wake is changed; one the native daemon route claimed meanwhile keeps its own outcome.
+    pub(crate) fn orca_woken(&self, id: &str, detail: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET state='uncertain',detail=?2,updated=?3 WHERE id=?1 AND state='queued' AND detail LIKE ?4",
+            params![id, detail, now(), crate::clients::codex::ORCA_LIKE],
+        )?;
+        Ok(())
+    }
+
+    /// Replace the note on a message still waiting for its wake.
+    pub(crate) fn orca_note(&self, id: &str, detail: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET detail=?2 WHERE id=?1 AND state='queued' AND detail LIKE ?3",
+            params![id, detail, crate::clients::codex::ORCA_LIKE],
+        )?;
+        Ok(())
     }
 
     /// Say why a queued message is being held. Only an unmarked queued message is changed.

@@ -38,8 +38,8 @@ async fn run_inner(state: &Path, provider: Provider) -> Result<()> {
     let event = data["hook_event_name"].as_str().unwrap_or("SessionStart");
     let endpoint = adapter.hook_endpoint()?;
     if event == "SessionEnd" {
-        // Only Claude has a delivery binding to retire. Codex membership is
-        // observed from native state and never stored here.
+        // Claude has a delivery binding to retire. Codex membership is observed from native
+        // state and never stored here; only the Orca chat its start hook recorded is cleared.
         if provider == Provider::Claude {
             rpc(
                 state,
@@ -50,8 +50,35 @@ async fn run_inner(state: &Path, provider: Provider) -> Result<()> {
             )
             .await?;
         }
+        if provider == Provider::Codex {
+            rpc(
+                state,
+                &Request::CodexOrca {
+                    session: session.into(),
+                    orca_session: None,
+                },
+            )
+            .await?;
+        }
         println!("{{}}");
         return Ok(());
+    }
+    if provider == Provider::Codex {
+        // Inside Orca: where the chat runs, so it can be woken. A start outside Orca clears what
+        // an earlier one recorded. Validated by the broker.
+        // Recording the chat is not what the session needs to start: a failure is reported,
+        // and the registration context below is still given.
+        if let Err(error) = rpc(
+            state,
+            &Request::CodexOrca {
+                session: session.into(),
+                orca_session: std::env::var("ORCA_AGENT_SESSION_ID").ok(),
+            },
+        )
+        .await
+        {
+            eprintln!("Agent Bridge hook: could not record the Orca chat: {error:#}");
+        }
     }
     if provider == Provider::Claude {
         rpc(

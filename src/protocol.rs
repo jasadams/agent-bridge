@@ -172,6 +172,13 @@ pub enum Request {
         #[serde(default)]
         orca_session: Option<String>,
     },
+    /// A Codex thread's start or end hook: `orca_session` is the Orca chat the thread runs in,
+    /// when it runs in one, so a message for it can wake the chat. `None` clears the record.
+    CodexOrca {
+        session: String,
+        #[serde(default)]
+        orca_session: Option<String>,
+    },
     /// End only the matching normalized Claude endpoint, never its replacement.
     ClaudeUnbind {
         session: String,

@@ -100,8 +100,10 @@ for custom configuration/state paths and removal, and the
 [OpenCode guide](docs/opencode.md) for supported versions and behavior.
 
 Loaded Codex sessions are discovered automatically. To bind Claude Code inbox
-sockets for native message delivery, install the session hooks and approve them
-through the client's normal trust flow:
+sockets for native message delivery, and to let the bridge find a Codex chat
+running in Orca so it can wake it, install the session hooks and approve them
+through the client's normal trust flow (for Codex, trust the Agent Bridge hook
+once with `/hooks`):
 
 ```sh
 agent-bridge hooks install
