@@ -290,3 +290,48 @@ async fn codex_hooks_record_replace_and_clear_the_orca_chat() {
     assert_eq!(recorded(), None, "only a well-formed Orca ID is kept");
     server.abort();
 }
+
+/// A Codex session still gets its registration context when the broker cannot record its Orca
+/// chat (here: no broker is running); the failure is reported on stderr.
+#[tokio::test]
+async fn the_codex_start_hook_gives_its_context_even_when_the_broker_is_down() {
+    let root = tempfile::Builder::new()
+        .prefix("ab-hook-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-bridge"))
+        .arg("--state-dir")
+        .arg(root.path().join("state"))
+        .args(["hook", "--provider", "codex"])
+        .env_clear()
+        .env("HOME", root.path())
+        .env(
+            "ORCA_AGENT_SESSION_ID",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({"session_id": SESSION, "hook_event_name": "SessionStart"});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .await
+        .unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("You are registered with the local Agent Bridge"),
+        "{stdout}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("could not record the Orca chat"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

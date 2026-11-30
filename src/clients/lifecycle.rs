@@ -66,14 +66,19 @@ async fn run_inner(state: &Path, provider: Provider) -> Result<()> {
     if provider == Provider::Codex {
         // Inside Orca: where the chat runs, so it can be woken. A start outside Orca clears what
         // an earlier one recorded. Validated by the broker.
-        rpc(
+        // Recording the chat is not what the session needs to start: a failure is reported,
+        // and the registration context below is still given.
+        if let Err(error) = rpc(
             state,
             &Request::CodexOrca {
                 session: session.into(),
                 orca_session: std::env::var("ORCA_AGENT_SESSION_ID").ok(),
             },
         )
-        .await?;
+        .await
+        {
+            eprintln!("Agent Bridge hook: could not record the Orca chat: {error:#}");
+        }
     }
     if provider == Provider::Claude {
         rpc(

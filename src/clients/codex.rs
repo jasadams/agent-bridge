@@ -256,6 +256,8 @@ pub const ORCA_PREFIX: &str = "orca:";
 pub const ORCA_LIKE: &str = "orca:%";
 /// The wake is being sent.
 pub const ORCA_WAKING: &str = "orca: queued for a Codex chat in Orca; waking it";
+/// The broker stopped while the wake was being sent.
+pub const ORCA_INTERRUPTED: &str = "orca: the broker stopped while waking the Codex chat in Orca, so the bridge cannot tell whether the chat was told; the message is in its inbox (list_messages). The bridge cannot confirm the agent read it";
 /// The wake was sent. Orca accepting the note is all the bridge can see.
 pub const ORCA_WOKEN: &str = "orca: woke the Codex chat in Orca with a note to read its Agent Bridge inbox; the message is in its inbox (list_messages). The bridge cannot confirm the agent read it";
 

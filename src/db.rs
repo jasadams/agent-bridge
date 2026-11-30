@@ -170,6 +170,15 @@ impl Db {
             tx.execute("UPDATE opencode_deliveries SET phase='uncertain' WHERE phase='dispatched' AND id IN (SELECT id FROM messages WHERE state='uncertain')", [])?;
             tx.commit()?;
         }
+        // A wake the broker was sending when it stopped: whether the chat was told is unknown.
+        conn.execute(
+            "UPDATE messages SET state='uncertain',detail=?1,updated=?2 WHERE state='queued' AND detail=?3",
+            params![
+                crate::clients::codex::ORCA_INTERRUPTED,
+                now(),
+                crate::clients::codex::ORCA_WAKING
+            ],
+        )?;
         conn.execute("UPDATE messages SET state='failed', detail='Event subscription expired on broker restart; resubscribe for a fresh snapshot' WHERE state='queued' AND id IN (SELECT id FROM message_context WHERE json_extract(destination,'$.event_control') IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM opencode_deliveries d WHERE d.id=messages.id AND d.phase<>'queued')", [])?;
         Ok(Self { conn })
     }

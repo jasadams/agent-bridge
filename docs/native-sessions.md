@@ -126,7 +126,13 @@ chat in Orca with a note to read its Agent Bridge inbox; the message is in its i
 state:** `delivered` would claim an acceptance by the recipient client that the bridge never
 sees. If the wake failed (`orca: wake failed: <reason>; ... nothing told the chat`) or could
 not be sent, the message stays `pending` and is still readable in the inbox. A board message
-input for such a chat is accepted and follows the same rules. A Codex chat started without a
+input for such a chat is accepted and follows the same rules. `retry --allow-duplicate` on the Unknown message wakes the chat again. If the broker stops while a wake
+is being sent, the message is settled on the next start as Unknown with the detail `orca: the
+broker stopped while waking ...`. A message waiting in `orca:` state is never claimed for
+delivery, so it does not count toward the session's 64 pending deliveries (it still counts
+toward the shared 1000-message queue). If the hook cannot reach the broker when a Codex session
+starts, the registration context is still given and the failure is printed on stderr; the chat is
+then not recorded. A Codex chat started without a
 trusted hook is not an Orca chat to the bridge and keeps the refuse and held rules above.
 
 Recording the Orca chat adds one table (`codex_orca`, schema version 23); a binary older than

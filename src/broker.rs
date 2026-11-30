@@ -457,15 +457,17 @@ impl Broker {
         }
     }
 
-    /// Why a wake from `from` to `to` (Orca chats) cannot even be attempted.
-    fn wake_blocker(&self, to: &Option<String>, from: &Option<String>) -> Option<&'static str> {
-        match (to, from) {
-            (None, _) => Some("no Orca session is recorded for the recipient"),
-            (_, None) => Some(
+    /// Why a wake from the sender's Orca chat `from` to a recipient whose Orca chat is known
+    /// cannot even be attempted.
+    fn wake_blocker(&self, from: &Option<String>) -> Option<&'static str> {
+        if from.is_none() {
+            Some(
                 "only a Claude or Codex session running in Orca can wake the recipient, and the sender is not one",
-            ),
-            _ if !crate::orca_wake::available(&self.orca_cli) => Some("Orca CLI not found"),
-            _ => None,
+            )
+        } else if !crate::orca_wake::available(&self.orca_cli) {
+            Some("Orca CLI not found")
+        } else {
+            None
         }
     }
 
@@ -512,7 +514,10 @@ impl Broker {
         let from = self.sender_orca(db, &message.sender)?;
         // A wake that cannot even be attempted says why on this message and never uses up the
         // outage's one attempt: a later message from a sender in Orca may still make it.
-        let reason = self.wake_blocker(&target, &from);
+        let reason = match &target {
+            None => Some("no Orca session is recorded for the recipient"),
+            Some(_) => self.wake_blocker(&from),
+        };
         let (Some(to), Some(from), None) = (target, from, reason) else {
             db.offline_note(
                 &message.id,
@@ -747,15 +752,13 @@ impl Broker {
         to: String,
     ) -> Result<crate::protocol::Message> {
         let from = self.sender_orca(db, &message.sender)?;
-        let target = Some(to);
-        let reason = self.wake_blocker(&target, &from);
-        let (Some(to), Some(from), None) = (target, from, reason) else {
+        let (Some(from), None) = (from.clone(), self.wake_blocker(&from)) else {
             db.hold_note(
                 &message.id,
                 &format!(
                     "{} cannot wake: {}; the message is in the recipient's inbox (list_messages)",
                     crate::clients::codex::ORCA_PREFIX,
-                    reason.unwrap_or_default()
+                    self.wake_blocker(&from).unwrap_or_default()
                 ),
             )?;
             return db.get(&message.id);
@@ -1968,7 +1971,19 @@ impl Broker {
                 Request::Retry {
                     id,
                     allow_duplicate,
-                } => self.message_value(&db, &db.retry(&id, allow_duplicate)?)?,
+                } => {
+                    let message = db.retry(&id, allow_duplicate)?;
+                    // A retried message to a Codex chat in Orca is woken again: the daemon will
+                    // never list it, so the dispatcher would only mark it held.
+                    let agent = db.stored_destination(&message)?;
+                    let message = match self.codex_route(&db, &agent)? {
+                        CodexRoute::Orca(to) if agent.provider == Provider::Codex => {
+                            self.wake_codex(&db, message, to)?
+                        }
+                        _ => message,
+                    };
+                    self.message_value(&db, &message)?
+                }
                 Request::Cancel { id } => self.message_value(&db, &db.cancel(&id)?)?,
                 Request::Pause { paused } => {
                     db.pause(paused)?;
@@ -4076,8 +4091,8 @@ mod machine_tests {
         );
     }
 
-    /// A chat in Orca can also be the sender of the wake; a thread listed on the daemon is
-    /// delivered through it, never woken, even with an Orca chat recorded; and a Codex session
+    /// A thread listed on the daemon is delivered through it, never woken, even with an Orca
+    /// chat recorded; and a Codex session
     /// that is neither on the daemon nor in Orca keeps the earlier refuse and hold rules.
     #[tokio::test]
     async fn the_daemon_route_and_the_unbound_rules_are_unchanged_by_the_orca_route() {
@@ -4256,6 +4271,79 @@ mod machine_tests {
         assert!(
             format!("{error:#}").contains("is not reachable"),
             "{error:#}"
+        );
+    }
+
+    /// Retrying the Unknown message wakes the chat again rather than leaving it marked held for a
+    /// daemon that never lists the chat; messages that are not claimed for delivery do not use up
+    /// the session's 64 pending deliveries.
+    #[tokio::test]
+    async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_do_not_fill_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let (bound, calls, sender, recipient) = orca_codex_fixture(directory.path());
+        let broker = &bound.broker;
+        codex_hook(broker, CODEX_SESSION, Some(CODEX_ORCA));
+        let sent = send_to(broker, &sender, &recipient, "again");
+        let id = sent["id"].as_str().unwrap().to_owned();
+        wait_for_state(broker, &id, "unknown");
+        let retried = broker
+            .request(Request::Retry {
+                id: id.clone(),
+                allow_duplicate: true,
+            })
+            .unwrap();
+        assert!(
+            retried["detail"].as_str().unwrap().starts_with("orca:"),
+            "{retried}"
+        );
+        wait_for_state(broker, &id, "unknown");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+        // Messages nothing can wake stay queued, and 70 of them do not fill the session.
+        for index in 0..70 {
+            let stored = send_to(broker, "user", &recipient, &format!("u{index}"));
+            assert_eq!(stored["state"], "pending", "{stored}");
+        }
+    }
+
+    /// A broker that stopped while a wake was being sent settles the message on restart: the
+    /// bridge cannot tell whether the chat was told, so it is Unknown, never "waking" forever.
+    #[tokio::test]
+    async fn a_wake_interrupted_by_a_restart_settles_as_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("db");
+        let id = {
+            let db = Db::open(&path).unwrap();
+            let source = Agent {
+                name: "user".into(),
+                provider: Provider::Inbox,
+                session: "user".into(),
+                endpoint: String::new(),
+            };
+            let target = Agent {
+                name: format!("codex-{CODEX_SESSION}"),
+                provider: Provider::Codex,
+                session: CODEX_SESSION.into(),
+                endpoint: String::new(),
+            };
+            let message = db
+                .send(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &source,
+                    &target,
+                    "x",
+                    &None,
+                )
+                .unwrap();
+            db.hold_note(&message.id, crate::clients::codex::ORCA_WAKING)
+                .unwrap();
+            message.id
+        };
+        let db = Db::open(&path).unwrap();
+        let settled = db.get(&id).unwrap();
+        assert_eq!(settled.state, "uncertain");
+        assert_eq!(
+            settled.detail.as_deref(),
+            Some(crate::clients::codex::ORCA_INTERRUPTED)
         );
     }
 
