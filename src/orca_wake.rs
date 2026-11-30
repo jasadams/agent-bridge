@@ -1,8 +1,10 @@
-//! Wake a suspended Orca chat so it starts and binds a new inbox socket.
+//! Wake an Orca chat with a note from another Orca chat: a suspended Claude chat so it starts
+//! and binds a new inbox socket, or a Codex chat so it reads its Agent Bridge inbox.
 //!
-//! The note is fixed text: it carries no message content and nothing a sender supplied, so a
-//! wake can never be used to put words in front of the recipient. The message itself still
-//! arrives through the bridge with its own provenance banner.
+//! The note is fixed text chosen by the recipient's kind, never by a sender: it carries no
+//! message content and nothing a sender supplied, so a wake can never be used to put words in
+//! front of the recipient. The message itself still arrives through the bridge (pushed to a
+//! Claude session, read from the inbox by a Codex chat) with its own provenance banner.
 //!
 //! The command is the installed Orca CLI at one fixed path. Nothing a session reports is ever
 //! executed, and the child gets a minimal environment, so no local process can use the broker
@@ -19,7 +21,28 @@ use std::{
 pub const ORCA_CLI: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
 
 const SUBJECT: &str = "Agent Bridge: a message is waiting";
-const BODY: &str = "Your Agent Bridge inbox has a message waiting. It is delivered automatically once this session is running; no reply or action is needed.";
+
+/// The fixed text of a wake, by what the recipient does with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// A Claude chat: the message is pushed to it once it runs, so the note asks for nothing.
+    Resume,
+    /// A Codex chat: nothing is pushed to it, so the note tells it where to read the message.
+    ReadInbox,
+}
+
+impl Note {
+    fn body(self) -> &'static str {
+        match self {
+            Note::Resume => {
+                "Your Agent Bridge inbox has a message waiting. It is delivered automatically once this session is running; no reply or action is needed."
+            }
+            Note::ReadInbox => {
+                "Your Agent Bridge inbox has a message waiting. It is not pushed into this chat: read it with the Agent Bridge list_messages tool, passing your own registered Agent Bridge name as agent, and then act on it like any peer message."
+            }
+        }
+    }
+}
 /// How long the wake may take before it is ended.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -38,16 +61,16 @@ pub fn available(cli: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Send the note from `from` (a bound Claude session's Orca chat) to `to` with the CLI at
-/// `cli`. Bounded; never run while holding the database lock.
-pub fn wake(cli: &Path, from: &str, to: &str, deadline: Duration) -> Result<()> {
+/// Send `note` from `from` (a bound session's Orca chat) to `to` with the CLI at `cli`.
+/// Bounded; never run while holding the database lock.
+pub fn wake(cli: &Path, from: &str, to: &str, note: Note, deadline: Duration) -> Result<()> {
     let mut command = Command::new(cli);
     command
         .args(["orchestration", "send", "--from"])
         .arg(format!("orca_session_id:{from}"))
         .arg("--to")
         .arg(format!("orca_session_id:{to}"))
-        .args(["--subject", SUBJECT, "--body", BODY, "--json"])
+        .args(["--subject", SUBJECT, "--body", note.body(), "--json"])
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .current_dir("/")
@@ -107,7 +130,7 @@ mod tests {
             dir.path(),
             &format!("env | sort > {seen}; pwd >> {seen}", seen = seen.display()),
         );
-        wake(&cli, "a", "b", DEADLINE).unwrap();
+        wake(&cli, "a", "b", Note::Resume, DEADLINE).unwrap();
         let seen = std::fs::read_to_string(seen).unwrap();
         for line in seen.lines().filter(|line| line.contains('=')) {
             let name = line.split('=').next().unwrap();
@@ -131,7 +154,7 @@ mod tests {
             dir.path(),
             &format!("sleep 30 &\necho $! > {pid}\nwait", pid = pid.display()),
         );
-        let error = wake(&cli, "a", "b", Duration::from_millis(500)).unwrap_err();
+        let error = wake(&cli, "a", "b", Note::Resume, Duration::from_millis(500)).unwrap_err();
         assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
         let child: i32 = std::fs::read_to_string(&pid)
             .unwrap()

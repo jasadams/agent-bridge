@@ -2,7 +2,7 @@
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 const BASE_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS agents(name TEXT PRIMARY KEY, provider TEXT NOT NULL, session TEXT NOT NULL, endpoint TEXT NOT NULL, enabled INTEGER NOT NULL);
@@ -374,6 +374,14 @@ DROP TABLE IF EXISTS remote_agents;",
             tx.execute_batch("ALTER TABLE claude_bindings ADD COLUMN orca_session TEXT;")?;
         }
         tx.pragma_update(None, "user_version", 22)?;
+    }
+    if version < 23 {
+        // The Orca chat a Codex thread runs in, recorded by its start hook so a message for it
+        // can wake the chat. One row per thread; a start outside Orca or an end removes it.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS codex_orca(session TEXT PRIMARY KEY, orca_session TEXT NOT NULL);",
+        )?;
+        tx.pragma_update(None, "user_version", 23)?;
     }
     tx.commit()?;
     Ok(())

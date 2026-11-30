@@ -199,3 +199,94 @@ fn stable_hook_context_keeps_routing_and_permission_guidance_for_both_clients() 
         assert!(context.contains("'/tmp/state with spaces'"));
     }
 }
+
+/// AGB-75: the real Codex start and end hooks, run as Codex runs them, record the Orca chat
+/// the thread runs in (from `ORCA_AGENT_SESSION_ID`), replace it on the next start, clear it on
+/// a start outside Orca and on the end hook, and keep only a well-formed Orca ID.
+#[tokio::test]
+async fn codex_hooks_record_replace_and_clear_the_orca_chat() {
+    let root = tempfile::Builder::new()
+        .prefix("ab-hook-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state = root.path().join("state");
+    let bound = Broker::bind(state.clone(), "/missing/codex".into()).unwrap();
+    let server = tokio::spawn(broker::serve(bound));
+    let recorded = || -> Option<String> {
+        let conn = rusqlite::Connection::open_with_flags(
+            state.join("messages.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        rusqlite::OptionalExtension::optional(conn.query_row(
+            "SELECT orca_session FROM codex_orca WHERE session=?",
+            [SESSION],
+            |row| row.get(0),
+        ))
+        .unwrap()
+    };
+    let hook = |event: &'static str, orca: Option<&'static str>| {
+        let state = state.clone();
+        let home = root.path().to_path_buf();
+        async move {
+            use tokio::io::AsyncWriteExt;
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-bridge"));
+            command
+                .arg("--state-dir")
+                .arg(&state)
+                .args(["hook", "--provider", "codex"])
+                .env_clear()
+                .env("HOME", home)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(orca) = orca {
+                command.env("ORCA_AGENT_SESSION_ID", orca);
+            }
+            let mut child = command.spawn().unwrap();
+            let input = serde_json::json!({"session_id": SESSION, "hook_event_name": event});
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .await
+                .unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        }
+    };
+    const FIRST: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const SECOND: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let start = hook("SessionStart", Some(FIRST)).await;
+    assert!(
+        start.contains("You are registered with the local Agent Bridge"),
+        "{start}"
+    );
+    assert_eq!(recorded().as_deref(), Some(FIRST));
+    hook("SessionStart", Some(SECOND)).await;
+    assert_eq!(
+        recorded().as_deref(),
+        Some(SECOND),
+        "the next start replaces it"
+    );
+    hook("SessionStart", None).await;
+    assert_eq!(recorded(), None, "a start outside Orca clears it");
+    hook("SessionStart", Some(FIRST)).await;
+    hook("SessionEnd", Some(FIRST)).await;
+    assert_eq!(recorded(), None, "the end hook clears it");
+    hook("SessionStart", Some("not-a-uuid")).await;
+    assert_eq!(recorded(), None, "only a well-formed Orca ID is kept");
+    server.abort();
+}

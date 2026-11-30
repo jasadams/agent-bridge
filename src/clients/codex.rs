@@ -245,14 +245,26 @@ async fn deliver_at_tracking(
 pub const HELD_PREFIX: &str = "held:";
 /// The same as an SQL `LIKE` pattern, bound as a parameter.
 pub const HELD_LIKE: &str = "held:%";
-pub const HELD_DETAIL: &str = "held: the bridge does not see this session on the native Codex daemon (it is not connected, its session list is not complete, or the session is not on it); delivered when the session appears";
+pub const HELD_DETAIL: &str = "held: the bridge does not see this session on the native Codex daemon (it is not connected, its session list is not complete, or the session is not on it); delivered when the session appears. If this is a Codex chat in Orca, trust the Agent Bridge hook once with /hooks so the bridge can find its Orca chat";
+
+/// Stable, machine-readable prefix of the detail on a message stored for a Codex chat the
+/// bridge knows runs in Orca (its start hook reported the Orca chat) and the native daemon does
+/// not list. Such a chat is reached by waking it, and it reads the message from its inbox.
+/// Documented in docs/native-sessions.md.
+pub const ORCA_PREFIX: &str = "orca:";
+/// The same as an SQL `LIKE` pattern, bound as a parameter.
+pub const ORCA_LIKE: &str = "orca:%";
+/// The wake is being sent.
+pub const ORCA_WAKING: &str = "orca: queued for a Codex chat in Orca; waking it";
+/// The wake was sent. Orca accepting the note is all the bridge can see.
+pub const ORCA_WOKEN: &str = "orca: woke the Codex chat in Orca with a note to read its Agent Bridge inbox; the message is in its inbox (list_messages). The bridge cannot confirm the agent read it";
 
 /// Why a send to a Codex session the bridge cannot see is refused. The bridge delivers only
-/// through the native Codex daemon, and only to a thread that daemon has loaded. `reason` says
-/// what the bridge observed.
+/// through the native Codex daemon, and only to a thread that daemon has loaded, or by waking
+/// a thread it knows runs in an Orca chat. `reason` says what the bridge observed.
 pub fn not_reachable(name: &str, reason: &str) -> String {
     format!(
-        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. To reach a Codex chat running in Orca another way, use `orca orchestration send --to orca_session_id:<its Orca session id>`"
+        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. If this is a Codex chat in Orca, trust the Agent Bridge hook once with /hooks so the bridge can find its Orca chat; or use `orca orchestration send --to orca_session_id:<its Orca session id>`"
     )
 }
 

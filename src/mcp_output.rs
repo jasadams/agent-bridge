@@ -67,6 +67,7 @@ pub(super) fn write_result(tool: &str, mut value: Value, verbose: bool) -> Value
         && !value["detail"].as_str().is_some_and(|detail| {
             detail.starts_with(crate::clients::claude::OFFLINE_PREFIX)
                 || detail.starts_with(crate::clients::codex::HELD_PREFIX)
+                || detail.starts_with(crate::clients::codex::ORCA_PREFIX)
         })
         && let Some(object) = value.as_object_mut()
     {

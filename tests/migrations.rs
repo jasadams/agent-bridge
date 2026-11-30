@@ -348,6 +348,34 @@ fn version_twenty_one_database_gains_the_orca_columns_without_losing_data() {
     assert_eq!(row, ("/tmp/old.sock".into(), None));
 }
 
+/// AGB-75: the previous schema (v22, no table for the Orca chat of a Codex thread) migrates with
+/// the stored messages intact and an empty table.
+#[test]
+fn version_twenty_two_database_gains_the_codex_orca_table_without_losing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut conn = Connection::open(&path).unwrap();
+    agent_bridge::migrations::migrate(&mut conn).unwrap();
+    let session = "01a22979-4139-7091-840e-c03c87322794";
+    conn.execute_batch(&format!(
+        "INSERT INTO messages VALUES('held-id','user','codex-{session}','{session}','hello',NULL,0,'queued','held: kept',10,10);
+         INSERT INTO message_context(id,source,destination) VALUES('held-id','{{}}','{{\"provider\":\"codex\"}}');
+         DROP TABLE codex_orca;
+         PRAGMA user_version=22;"
+    ))
+    .unwrap();
+    drop(conn);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.get("held-id").unwrap().body, "hello");
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM codex_orca", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 /// A binary older than this schema refuses the newer database instead of misreading it.
 #[test]
 fn a_newer_database_is_refused() {
