@@ -752,13 +752,14 @@ impl Broker {
         to: String,
     ) -> Result<crate::protocol::Message> {
         let from = self.sender_orca(db, &message.sender)?;
-        let (Some(from), None) = (from.clone(), self.wake_blocker(&from)) else {
+        let reason = self.wake_blocker(&from);
+        let (Some(from), None) = (from, reason) else {
             db.hold_note(
                 &message.id,
                 &format!(
                     "{} cannot wake: {}; the message is in the recipient's inbox (list_messages)",
                     crate::clients::codex::ORCA_PREFIX,
-                    self.wake_blocker(&from).unwrap_or_default()
+                    reason.unwrap_or_default()
                 ),
             )?;
             return db.get(&message.id);
@@ -1977,9 +1978,7 @@ impl Broker {
                     // never list it, so the dispatcher would only mark it held.
                     let agent = db.stored_destination(&message)?;
                     let message = match self.codex_route(&db, &agent)? {
-                        CodexRoute::Orca(to) if agent.provider == Provider::Codex => {
-                            self.wake_codex(&db, message, to)?
-                        }
+                        CodexRoute::Orca(to) => self.wake_codex(&db, message, to)?,
                         _ => message,
                     };
                     self.message_value(&db, &message)?
@@ -4280,7 +4279,8 @@ mod machine_tests {
     #[tokio::test]
     async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_do_not_fill_the_session() {
         let directory = tempfile::tempdir().unwrap();
-        let (bound, calls, sender, recipient) = orca_codex_fixture(directory.path());
+        let (mut bound, calls, sender, recipient) = orca_codex_fixture(directory.path());
+        let cli = bound.broker.orca_cli.clone();
         let broker = &bound.broker;
         codex_hook(broker, CODEX_SESSION, Some(CODEX_ORCA));
         let sent = send_to(broker, &sender, &recipient, "again");
@@ -4303,6 +4303,24 @@ mod machine_tests {
             let stored = send_to(broker, "user", &recipient, &format!("u{index}"));
             assert_eq!(stored["state"], "pending", "{stored}");
         }
+        // A retry whose wake cannot be sent says why and leaves the message pending.
+        bound.broker.orca_cli = directory.path().join("no-such-orca");
+        let again = bound
+            .broker
+            .request(Request::Retry {
+                id: id.clone(),
+                allow_duplicate: true,
+            })
+            .unwrap();
+        assert_eq!(again["state"], "pending", "{again}");
+        assert!(
+            again["detail"]
+                .as_str()
+                .unwrap()
+                .contains("cannot wake: Orca CLI not found"),
+            "{again}"
+        );
+        bound.broker.orca_cli = cli;
     }
 
     /// A broker that stopped while a wake was being sent settles the message on restart: the

@@ -131,8 +131,8 @@ is being sent, the message is settled on the next start as Unknown with the deta
 broker stopped while waking ...`. A message waiting in `orca:` state is never claimed for
 delivery, so it does not count toward the session's 64 pending deliveries (it still counts
 toward the shared 1000-message queue). If the hook cannot reach the broker when a Codex session
-starts, the registration context is still given and the failure is printed on stderr; the chat is
-then not recorded. A Codex chat started without a
+starts, the registration context is still given and the failure is printed on stderr; what was
+recorded before is kept. A Codex chat started without a
 trusted hook is not an Orca chat to the bridge and keeps the refuse and held rules above.
 
 Recording the Orca chat adds one table (`codex_orca`, schema version 23); a binary older than
