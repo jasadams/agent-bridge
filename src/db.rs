@@ -1152,7 +1152,7 @@ impl Db {
                 }
             }
             self.conn.execute(
-                "UPDATE messages SET state='sending',updated=?1 WHERE id=?2 AND state IN ('queued','uncertain')",
+                "UPDATE messages SET state='sending',updated=?1,detail=CASE WHEN detail LIKE 'held:%' THEN NULL ELSE detail END WHERE id=?2 AND state IN ('queued','uncertain')",
                 params![time, id],
             )?;
             let msg = self.get(&id)?;

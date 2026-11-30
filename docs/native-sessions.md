@@ -47,18 +47,20 @@ decided from what the bridge sees at that moment (`codex_discovery` in `agent-br
   (`persisted: false`). The error begins `Recipient <name> is not reachable`, says the daemon
   does not list the session, and names the alternative for a Codex chat running in Orca:
   `orca orchestration send --to orca_session_id:<its Orca session id>`. A plain `codex`
-  terminal session keeps its server in its own process and never appears on the daemon, so
+  terminal session keeps its server in its own process and never appears on the daemon
+  (observed with Codex 0.166), so
   it is refused this way; the session can still send through the MCP tools. A board message
   input whose owner is such a session is refused the same way (`503`, `unavailable`).
 - **Held:** the daemon is not connected (the broker has just started, or the daemon is
-  restarting; the observer retries every 1 to 15 seconds), or its session list is still
-  loading. This passes by itself, so the message is stored as `pending` with the detail
-  `held: the bridge cannot see this session on the native Codex daemon yet ...` (match on
+  restarting; the observer retries every 1 to 15 seconds), or its session list is not
+  complete. This usually passes by itself, so the message is stored as `pending` with the detail
+  `held: the bridge did not see this session on the native Codex daemon when this was sent ...` (match on
   the `held:` prefix). It is in the send response and in `get_message`, and the message is
-  delivered once the session appears, in send order. Delivery replaces the detail. A held
-  message has no expiry. If the session never appears (for example the daemon runs but
-  never hosts it) it stays held: check `codex_discovery`, and for a Codex chat running in
-  Orca use Orca's own messaging. A Held message is not cancelled automatically.
+  delivered once the session appears, in send order. Claiming the message for delivery
+  clears the detail and the delivery outcome replaces it. A held message has no expiry. If the session never appears (for example the daemon is
+  connected but never hosts it, or a failed read of one thread keeps the list incomplete)
+  it stays held: check `codex_discovery`, and for a Codex chat running in
+  Orca use Orca's own messaging.
 
 On Codex 0.165.0, verified active threads that support direct input receive peer
 handoffs through their current turn's native steer path. Idle or unsupported-capability

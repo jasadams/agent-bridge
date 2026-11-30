@@ -666,16 +666,18 @@ impl Broker {
         }
     }
 
-    /// A message accepted for a Codex session the observer cannot list yet says it is held, so
-    /// the sender can tell a message that will arrive when the session appears from one that
-    /// is being delivered. The delivery outcome replaces the detail.
+    /// A message stored for a Codex session the observer did not list when it was stored says
+    /// so, so the sender can tell a message that will arrive when the session appears from one
+    /// that is being delivered. Claiming it, or its delivery outcome, replaces the detail. The
+    /// note is made for any route that is not ready, so a change in the observation between the
+    /// send check and the insert cannot leave a stored message unmarked.
     fn hold_codex(
         &self,
         db: &Db,
+        agent: &Agent,
         message: crate::protocol::Message,
     ) -> Result<crate::protocol::Message> {
-        let agent = db.agent(&message.recipient)?;
-        if self.codex_route(&agent) != CodexRoute::Hold {
+        if self.codex_route(agent) == CodexRoute::Ready {
             return Ok(message);
         }
         db.hold_note(&message.id, crate::clients::codex::HELD_DETAIL)?;
@@ -1809,7 +1811,7 @@ impl Broker {
                                 );
                                 db.send(&id, &source, &destination, &body, &parent)
                                     .and_then(|message| self.hold_offline(&db, message))
-                                    .and_then(|message| self.hold_codex(&db, message))
+                                    .and_then(|message| self.hold_codex(&db, &destination, message))
                             }
                         }
                     };
@@ -2652,7 +2654,7 @@ impl Broker {
                 endpoint: String::new(),
             };
             let message = db.send(&request.id, &source, &agent, &request.text, &None)?;
-            let message = self.hold_codex(db, message)?;
+            let message = self.hold_codex(db, &agent, message)?;
             let receipt = json!({"accepted":true,"id":request.id,"message":self.message_value(db, &message)?,"state":db.delivery_state(&message)?,"duplicate":false});
             tx.execute("INSERT INTO board_message_receipts(id,submission,owner,receipt) VALUES(?1,?2,?3,?4)", rusqlite::params![request.id, serde_json::to_string(request)?, serde_json::to_string(owner)?, serde_json::to_string(&receipt)?])?;
             tx.commit()?;
@@ -3703,6 +3705,13 @@ mod machine_tests {
                 .unwrap()
                 .expect("a held message is claimed once the session is listed");
             assert_eq!(&message.id, expected);
+            // Once claimed it is being delivered, so it no longer says it is held.
+            let claimed = broker
+                .request(Request::Get {
+                    id: message.id.clone(),
+                })
+                .unwrap();
+            assert!(claimed["detail"].is_null(), "{claimed}");
             broker
                 .db
                 .lock()
@@ -3713,6 +3722,34 @@ mod machine_tests {
             assert_eq!(read["state"], "delivered", "{read}");
             assert_eq!(read["detail"], "native accepted");
         }
+    }
+
+    #[tokio::test]
+    async fn a_stored_message_is_marked_held_even_if_the_observation_changed_after_the_send_check()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let bound = Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
+        let broker = &bound.broker;
+        let (sender, _listener) = codex_sender(directory.path(), broker);
+        let session = "01a22979-4139-7091-840e-c03c87322794";
+        let sent = send_to_codex(broker, &sender, session, &uuid::Uuid::new_v4().to_string());
+        let id = sent.unwrap()["id"].as_str().unwrap().to_owned();
+        // The daemon now completely lists other sessions only (a refusal if asked again).
+        broker
+            .codex_state
+            .observe_loaded(&["11a22979-4139-7091-840e-c03c87322794"]);
+        let db = broker.db.lock().unwrap();
+        db.conn
+            .execute("UPDATE messages SET detail=NULL WHERE id=?1", [&id])
+            .unwrap();
+        let agent = db.agent(&format!("codex-{session}")).unwrap();
+        let message = broker
+            .hold_codex(&db, &agent, db.get(&id).unwrap())
+            .unwrap();
+        assert_eq!(
+            message.detail.as_deref(),
+            Some(crate::clients::codex::HELD_DETAIL)
+        );
     }
 
     #[tokio::test]
