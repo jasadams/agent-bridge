@@ -657,6 +657,15 @@ impl Db {
             .flatten())
     }
 
+    /// Say why a queued message is being held. Only an unmarked queued message is changed.
+    pub(crate) fn hold_note(&self, id: &str, note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET detail=?2 WHERE id=?1 AND state='queued' AND detail IS NULL",
+            params![id, note],
+        )?;
+        Ok(())
+    }
+
     /// Add the outcome of a wake to a message still held as offline.
     pub(crate) fn offline_note(&self, id: &str, note: &str) -> Result<()> {
         self.conn.execute(

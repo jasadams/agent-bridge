@@ -240,13 +240,17 @@ async fn deliver_at_tracking(
     }
 }
 
+/// Stable, machine-readable prefix of the detail on a message held for a Codex session the
+/// native daemon observation does not list yet. Documented in docs/native-sessions.md.
+pub const HELD_PREFIX: &str = "held:";
+pub const HELD_DETAIL: &str = "held: the bridge cannot see this session on the native Codex daemon yet (the daemon is not connected or its session list is still loading); delivered when the session appears";
+
 /// Why a send to a Codex session the bridge cannot see is refused. The bridge delivers only
-/// through the native Codex daemon, and only to a thread that daemon has loaded. A Codex chat
-/// that is not hosted by that daemon (a plain `codex` terminal session keeps its server in its
-/// own process) is never on it, so a held message would wait forever. `reason` says what the bridge observed.
+/// through the native Codex daemon, and only to a thread that daemon has loaded. `reason` says
+/// what the bridge observed.
 pub fn not_reachable(name: &str, reason: &str) -> String {
     format!(
-        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. A Codex chat that is not hosted by that daemon, such as a plain `codex` terminal session or an Orca chat, cannot receive Agent Bridge messages; send it with `orca orchestration send --to orca_session_id:<its Orca session id>` instead"
+        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. To reach a Codex chat running in Orca another way, use `orca orchestration send --to orca_session_id:<its Orca session id>`"
     )
 }
 

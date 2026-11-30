@@ -133,7 +133,6 @@ fn malformed_unsupported_missing_and_oversized_cursors_are_errors() {
 
 #[tokio::test]
 async fn broker_adds_metadata_and_keeps_legacy_history_unchanged() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let server = Broker::bind(directory.path().into(), "/missing/codex".into()).unwrap();
     let broker = &server.broker;
@@ -192,26 +191,11 @@ async fn broker_adds_metadata_and_keeps_legacy_history_unchanged() {
     assert_eq!(legacy.as_array().unwrap().len(), 1);
     assert_eq!(legacy[0]["id"], id);
 
-    // A Codex session the native daemon does not show cannot be sent to, so the alias target is a
-    // bound Claude session whose socket has no listener, which holds the message as offline.
     let session = uuid::Uuid::new_v4().to_string();
-    let sockets = directory.path().join("sockets");
-    std::fs::create_dir(&sockets).unwrap();
-    std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = sockets.join("claude.sock");
-    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    broker
-        .request(Request::ClaudeBind {
-            session: session.clone(),
-            endpoint: socket.to_string_lossy().into_owned(),
-            orca_session: None,
-        })
-        .unwrap();
     broker
         .request(Request::Register {
             name: "friendly".into(),
-            provider: Provider::Claude,
+            provider: Provider::Codex,
             session: session.clone(),
             replace: false,
         })

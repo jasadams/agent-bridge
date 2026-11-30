@@ -51,6 +51,13 @@ impl CodexWorkers {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum CodexRoute {
+    Ready,
+    Hold,
+    Refuse(String),
+}
+
 enum PreparedSend {
     Duplicate(crate::protocol::Message),
     Local(Agent, Agent),
@@ -633,29 +640,46 @@ impl Broker {
                 .into());
             }
         }
-        if let Some(error) = self.codex_not_reachable(&destination) {
+        if let CodexRoute::Refuse(error) = self.codex_route(&destination) {
             return Err(crate::protocol::SendNotPersisted(error).into());
         }
         Ok(PreparedSend::Local(source, destination))
     }
 
-    /// Why a new message to this Codex session is refused, or `None`. Codex input is delivered
-    /// only to a thread the native daemon has loaded, and a queued message is not claimed until
-    /// the observer shows that thread. A session it cannot show would hold the message for ever
-    /// with no attempt and no detail, so it is refused before anything is stored. An incomplete
-    /// observation resolves by itself and is not a reason to refuse. Only reads the observation.
-    pub(crate) fn codex_not_reachable(&self, agent: &Agent) -> Option<String> {
+    /// What a new message to this Codex session can expect. Codex input is delivered only to a
+    /// thread the native daemon has loaded, and a queued message is not claimed until the
+    /// observer lists that thread. Only a definite observation refuses the send: the observer is
+    /// connected, its listing is complete and the session is not in it, so nothing would ever
+    /// attempt the message. Any other state (observer disconnected or reconnecting, listing not
+    /// finished) is transient, so the message is held and says so. Only reads the observation.
+    pub(crate) fn codex_route(&self, agent: &Agent) -> CodexRoute {
         if agent.provider != Provider::Codex {
-            return None;
+            return CodexRoute::Ready;
         }
-        let reason = match self.codex_state.get(&agent.session) {
-            Ok(Some(_)) | Err(crate::clients::StateError::Incomplete(_)) => return None,
-            Ok(None) => "the native Codex daemon does not have its session loaded".to_string(),
-            Err(crate::clients::StateError::Unavailable(detail)) => {
-                format!("the bridge has no native Codex daemon connection ({detail})")
-            }
-        };
-        Some(crate::clients::codex::not_reachable(&agent.name, &reason))
+        match self.codex_state.get(&agent.session) {
+            Ok(Some(_)) => CodexRoute::Ready,
+            Ok(None) => CodexRoute::Refuse(crate::clients::codex::not_reachable(
+                &agent.name,
+                "the native Codex daemon is connected and does not list its session",
+            )),
+            Err(_) => CodexRoute::Hold,
+        }
+    }
+
+    /// A message accepted for a Codex session the observer cannot list yet says it is held, so
+    /// the sender can tell a message that will arrive when the session appears from one that
+    /// is being delivered. The delivery outcome replaces the detail.
+    fn hold_codex(
+        &self,
+        db: &Db,
+        message: crate::protocol::Message,
+    ) -> Result<crate::protocol::Message> {
+        let agent = db.agent(&message.recipient)?;
+        if self.codex_route(&agent) != CodexRoute::Hold {
+            return Ok(message);
+        }
+        db.hold_note(&message.id, crate::clients::codex::HELD_DETAIL)?;
+        db.get(&message.id)
     }
 
     fn prepare_list(&self, all: bool, max_age_days: u32) -> Result<Value> {
@@ -1785,6 +1809,7 @@ impl Broker {
                                 );
                                 db.send(&id, &source, &destination, &body, &parent)
                                     .and_then(|message| self.hold_offline(&db, message))
+                                    .and_then(|message| self.hold_codex(&db, message))
                             }
                         }
                     };
@@ -2606,7 +2631,7 @@ impl Broker {
                 crate::clients::claude::not_registered(&agent.name),
             );
         }
-        if let Some(error) = self.codex_not_reachable(&agent) {
+        if let CodexRoute::Refuse(error) = self.codex_route(&agent) {
             return Reply::error(503, "unavailable", error);
         }
         if agent.provider == Provider::Inbox
@@ -2627,6 +2652,7 @@ impl Broker {
                 endpoint: String::new(),
             };
             let message = db.send(&request.id, &source, &agent, &request.text, &None)?;
+            let message = self.hold_codex(db, message)?;
             let receipt = json!({"accepted":true,"id":request.id,"message":self.message_value(db, &message)?,"state":db.delivery_state(&message)?,"duplicate":false});
             tx.execute("INSERT INTO board_message_receipts(id,submission,owner,receipt) VALUES(?1,?2,?3,?4)", rusqlite::params![request.id, serde_json::to_string(request)?, serde_json::to_string(owner)?, serde_json::to_string(&receipt)?])?;
             tx.commit()?;
@@ -3588,24 +3614,42 @@ mod machine_tests {
         assert!(!calls.exists());
     }
 
+    fn codex_sender(
+        directory: &std::path::Path,
+        broker: &Broker,
+    ) -> (String, std::os::unix::net::UnixListener) {
+        let (live, listener) = claude_listener(directory, "s.sock");
+        (
+            bind_claude(broker, "97e8d81e-073d-4cde-a017-4a8255b7b3b8", &live),
+            listener,
+        )
+    }
+
+    fn send_to_codex(broker: &Broker, sender: &str, session: &str, id: &str) -> Result<Value> {
+        broker.request(Request::Send {
+            id: id.into(),
+            sender: sender.into(),
+            recipient: format!("codex-{session}"),
+            body: "hello".into(),
+            parent: None,
+        })
+    }
+
     #[tokio::test]
-    async fn a_send_to_a_codex_session_the_native_daemon_does_not_show_is_refused_at_once() {
+    async fn a_send_is_refused_only_when_the_connected_daemon_completely_lists_other_sessions() {
         let directory = tempfile::tempdir().unwrap();
         let bound = Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
         let broker = &bound.broker;
-        let (live, _listener) = claude_listener(directory.path(), "s.sock");
-        let sender = bind_claude(broker, "97e8d81e-073d-4cde-a017-4a8255b7b3b8", &live);
-        let session = "01a22979-4139-7091-840e-c03c87322794";
-        let id = uuid::Uuid::new_v4().to_string();
-        let error = broker
-            .request(Request::Send {
-                id: id.clone(),
-                sender,
-                recipient: format!("codex-{session}"),
-                body: "hello".into(),
-                parent: None,
-            })
-            .unwrap_err();
+        let (sender, _listener) = codex_sender(directory.path(), broker);
+        let loaded = "01a22979-4139-7091-840e-c03c87322794";
+        let other = "11a22979-4139-7091-840e-c03c87322794";
+        broker.codex_state.observe_loaded(&[loaded]);
+        let new_id = || uuid::Uuid::new_v4().to_string();
+        let accepted = send_to_codex(broker, &sender, loaded, &new_id()).unwrap();
+        assert_eq!(accepted["state"], "pending", "{accepted}");
+        assert!(accepted["detail"].is_null(), "{accepted}");
+        let refused_id = new_id();
+        let error = send_to_codex(broker, &sender, other, &refused_id).unwrap_err();
         assert!(
             error
                 .downcast_ref::<crate::protocol::SendNotPersisted>()
@@ -3613,59 +3657,76 @@ mod machine_tests {
             "{error:#}"
         );
         let text = format!("{error:#}");
-        assert!(text.contains("not reachable"), "{text}");
+        assert!(text.contains("is not reachable"), "{text}");
+        assert!(text.contains("does not list its session"), "{text}");
         assert!(text.contains("orca orchestration send"), "{text}");
-        assert!(broker.request(Request::Get { id }).is_err());
-        assert_eq!(broker.db.lock().unwrap().counts().unwrap(), json!({}));
+        // The refused id was never stored.
+        assert!(broker.request(Request::Get { id: refused_id }).is_err());
     }
 
     #[tokio::test]
-    async fn a_connected_daemon_decides_which_codex_sessions_a_send_is_accepted_for() {
+    async fn every_unfinished_codex_observation_holds_the_send_with_a_detail_until_the_session_appears()
+     {
         let directory = tempfile::tempdir().unwrap();
         let bound = Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
         let broker = &bound.broker;
-        let (live, _listener) = claude_listener(directory.path(), "s.sock");
-        let sender = bind_claude(broker, "97e8d81e-073d-4cde-a017-4a8255b7b3b8", &live);
-        let loaded = "01a22979-4139-7091-840e-c03c87322794";
-        let other = "11a22979-4139-7091-840e-c03c87322794";
-        broker.codex_state.observe_loaded(&[loaded]);
-        let send = |session: &str| {
-            broker.request(Request::Send {
-                id: uuid::Uuid::new_v4().to_string(),
-                sender: sender.clone(),
-                recipient: format!("codex-{session}"),
-                body: "hello".into(),
-                parent: None,
-            })
+        let (sender, _listener) = codex_sender(directory.path(), broker);
+        let session = "01a22979-4139-7091-840e-c03c87322794";
+        let held = |broker: &Broker| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let sent = send_to_codex(broker, &sender, session, &id).unwrap();
+            assert_eq!(sent["state"], "pending", "{sent}");
+            assert_eq!(sent["detail"], crate::clients::codex::HELD_DETAIL, "{sent}");
+            let read = broker.request(Request::Get { id: id.clone() }).unwrap();
+            assert_eq!(read["detail"], crate::clients::codex::HELD_DETAIL, "{read}");
+            id
         };
-        let accepted = send(loaded).unwrap();
-        assert_eq!(accepted["state"], "pending", "{accepted}");
-        let error = send(other).unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<crate::protocol::SendNotPersisted>()
-                .is_some(),
-            "{error:#}"
-        );
-        assert!(
-            format!("{error:#}").contains("does not have its session loaded"),
-            "{error:#}"
-        );
+        // Never connected, then connected with the list still loading, then dropped again.
+        let first = held(broker);
+        broker.codex_state.observe_incomplete();
+        let second = held(broker);
+        broker.codex_state.observe_disconnected();
+        let third = held(broker);
+        // A stored id is returned as stored even while the observation is down.
+        let again = send_to_codex(broker, &sender, session, &first).unwrap();
+        assert_eq!(again["id"], first);
+        // The session appears: every held message is claimed, in order, and delivery replaces
+        // the held detail.
+        broker.codex_state.observe_loaded(&[session]);
+        for expected in [&first, &second, &third] {
+            let readiness = broker.native_readiness();
+            let (message, _) = broker
+                .db
+                .lock()
+                .unwrap()
+                .claim_excluding_codex(&[], Some(&readiness))
+                .unwrap()
+                .expect("a held message is claimed once the session is listed");
+            assert_eq!(&message.id, expected);
+            broker
+                .db
+                .lock()
+                .unwrap()
+                .finish(&message.id, "submitted", "native accepted")
+                .unwrap();
+            let read = broker.request(Request::Get { id: message.id }).unwrap();
+            assert_eq!(read["state"], "delivered", "{read}");
+            assert_eq!(read["detail"], "native accepted");
+        }
     }
 
     #[tokio::test]
-    async fn a_board_message_input_for_a_codex_owner_the_daemon_does_not_show_is_refused() {
+    async fn a_board_message_input_follows_the_same_codex_rule() {
         use crate::board_messages::Submission;
         let directory = tempfile::tempdir().unwrap();
         let bound = Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
         let broker = &bound.broker;
         let session = "01a22979-4139-7091-840e-c03c87322794";
-        let owner = format!("codex-{session}");
         let before: crate::board::Snapshot =
             serde_json::from_value(broker.request(Request::BoardRead).unwrap()).unwrap();
         let added = broker
             .request(Request::AddBoardMessageInput {
-                agent: owner,
+                agent: format!("codex-{session}"),
                 board: Default::default(),
                 expected_revision: before.revision,
                 id: "compose".into(),
@@ -3689,17 +3750,35 @@ mod machine_tests {
                 })
                 .unwrap()
         };
+        // The daemon completely lists other sessions only: refused, nothing stored.
+        broker
+            .codex_state
+            .observe_loaded(&["11a22979-4139-7091-840e-c03c87322794"]);
         let refused = send();
         assert_eq!(refused["accepted"], false, "{refused}");
         assert_eq!(refused["code"], "unavailable", "{refused}");
         assert!(
-            refused["error"].as_str().unwrap().contains("not reachable"),
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("is not reachable"),
             "{refused}"
         );
         assert_eq!(broker.db.lock().unwrap().counts().unwrap(), json!({}));
+        // Daemon not connected: held, and the receipt says so.
+        broker.codex_state.observe_disconnected();
+        let held = send();
+        assert_eq!(held["accepted"], true, "{held}");
+        assert_eq!(
+            held["message"]["detail"],
+            crate::clients::codex::HELD_DETAIL,
+            "{held}"
+        );
+        // Listed: accepted with no hold note.
         broker.codex_state.observe_loaded(&[session]);
         let accepted = send();
         assert_eq!(accepted["accepted"], true, "{accepted}");
+        assert!(accepted["message"]["detail"].is_null(), "{accepted}");
     }
 
     #[tokio::test]

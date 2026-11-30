@@ -70,6 +70,20 @@ impl ConnectorState for State {
 }
 
 impl State {
+    /// The daemon connection is gone.
+    #[cfg(test)]
+    pub(crate) fn observe_disconnected(&self) {
+        *self.0.lock().unwrap() = Observation::default();
+    }
+
+    /// A connected daemon whose loaded-session read has not finished.
+    #[cfg(test)]
+    pub(crate) fn observe_incomplete(&self) {
+        let mut observation = self.0.lock().unwrap();
+        observation.connected = true;
+        observation.complete = false;
+    }
+
     /// A complete observation of a connected daemon that has exactly these sessions loaded.
     #[cfg(test)]
     pub(crate) fn observe_loaded(&self, sessions: &[&str]) {

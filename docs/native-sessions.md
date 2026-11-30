@@ -37,21 +37,28 @@ receiving messages do not depend on trusting the optional hooks. See the
 [official Codex documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 for MCP client configuration.
 
-A send to a Codex session is accepted only when the native daemon the bridge reads has
-that session loaded. Otherwise it is refused at once, without being stored
-(`persisted: false`), with an error that begins `Recipient <name> is not reachable` and
-says which of two things the bridge saw: it has no connection to a native Codex daemon,
-or the daemon does not have the session loaded. A queued message is never claimed until
-the daemon shows its session, so storing one for a session it cannot show would leave it
-`pending` for ever with no attempt and no detail. The usual cause is a Codex chat the shared
-daemon does not host, such as a plain `codex` terminal session, which keeps its server in
-its own process and never appears on the daemon (the same applies to a chat started by Orca
-that the daemon does not show). Such a chat can still send through the MCP tools; to reach it, use Orca's own
-messaging: `orca orchestration send --to orca_session_id:<its Orca session id>`. A board
-message input whose owner is such a session is refused the same way (`503`,
-`unavailable`). A message already accepted before the daemon went away stays queued until
-it returns. While the daemon is still reading its loaded sessions (`codex_discovery` shows
-the read is incomplete) a send is accepted and held for that short time.
+The bridge delivers to a Codex session only through the native Codex daemon, and only once
+the daemon's loaded-session list shows it. A send to a Codex session has three outcomes,
+decided from what the bridge sees at that moment (`codex_discovery` in `agent-bridge status`):
+
+- **Listed:** accepted as `pending` and delivered as described below.
+- **Refused:** the daemon is connected, its session list is complete and the session is not
+  in it. Nothing would ever attempt the message, so the send fails at once and is not stored
+  (`persisted: false`). The error begins `Recipient <name> is not reachable`, says the daemon
+  does not list the session, and names the alternative for a Codex chat running in Orca:
+  `orca orchestration send --to orca_session_id:<its Orca session id>`. A plain `codex`
+  terminal session keeps its server in its own process and never appears on the daemon, so
+  it is refused this way; the session can still send through the MCP tools. A board message
+  input whose owner is such a session is refused the same way (`503`, `unavailable`).
+- **Held:** the daemon is not connected (the broker has just started, or the daemon is
+  restarting; the observer retries every 1 to 15 seconds), or its session list is still
+  loading. This passes by itself, so the message is stored as `pending` with the detail
+  `held: the bridge cannot see this session on the native Codex daemon yet ...` (match on
+  the `held:` prefix). It is in the send response and in `get_message`, and the message is
+  delivered once the session appears, in send order. Delivery replaces the detail. A held
+  message has no expiry. If the session never appears (for example the daemon runs but
+  never hosts it) it stays held: check `codex_discovery`, and for a Codex chat running in
+  Orca use Orca's own messaging. A Held message is not cancelled automatically.
 
 On Codex 0.165.0, verified active threads that support direct input receive peer
 handoffs through their current turn's native steer path. Idle or unsupported-capability
