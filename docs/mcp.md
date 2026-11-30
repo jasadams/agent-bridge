@@ -280,7 +280,11 @@ message persistence, delivery, CLI output and access checks are unchanged.
   `"detail":"offline: queued until the recipient session reconnects"` (match on the
   `offline:` prefix; it may be followed by `; wake requested`, `; wake failed: ...` or `; cannot wake: ...`, see
   [native sessions](native-sessions.md)); it is delivered when the session reconnects. On error it returns `request_id` for safe retry, plus either
-  `persisted: false` when confirmed or `persistence: "unknown"` otherwise.
+  `persisted: false` when confirmed or `persistence: "unknown"` otherwise. A send to a
+  Codex session the connected native daemon completely lists as absent fails this way with
+  `Recipient … is not reachable`. A send held because the daemon is not connected or its
+  session list is not complete returns `pending` with a detail starting `held:` (see
+  [native sessions](native-sessions.md)); it is delivered when the session appears.
 - Subscriptions retain the effective `events` and complete `agents` snapshot, including in compact results.
   Pairing tools retain the exchange ID, verification state, invitation link and
   expiry needed for the next action; sharing returns the peer, agent and requested

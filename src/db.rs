@@ -657,6 +657,15 @@ impl Db {
             .flatten())
     }
 
+    /// Say why a queued message is being held. Only an unmarked queued message is changed.
+    pub(crate) fn hold_note(&self, id: &str, note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET detail=?2 WHERE id=?1 AND state='queued' AND detail IS NULL",
+            params![id, note],
+        )?;
+        Ok(())
+    }
+
     /// Add the outcome of a wake to a message still held as offline.
     pub(crate) fn offline_note(&self, id: &str, note: &str) -> Result<()> {
         self.conn.execute(
@@ -1060,6 +1069,11 @@ impl Db {
                     !ready.contains(&(provider.label().to_string(), session.clone()))
                 })
             {
+                // A queued Codex message the observer does not list says so, whether it was
+                // listed when sent, was retried, or was stored before this note existed.
+                if provider == Provider::Codex {
+                    self.hold_note(&id, crate::clients::codex::HELD_DETAIL)?;
+                }
                 continue;
             }
             let alias_fence: bool = self.conn.query_row(
@@ -1143,8 +1157,8 @@ impl Db {
                 }
             }
             self.conn.execute(
-                "UPDATE messages SET state='sending',updated=?1 WHERE id=?2 AND state IN ('queued','uncertain')",
-                params![time, id],
+                "UPDATE messages SET state='sending',updated=?1,detail=CASE WHEN detail LIKE ?3 THEN NULL ELSE detail END WHERE id=?2 AND state IN ('queued','uncertain')",
+                params![time, id, crate::clients::codex::HELD_LIKE],
             )?;
             let msg = self.get(&id)?;
             let agent = Agent {

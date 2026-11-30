@@ -69,6 +69,46 @@ impl ConnectorState for State {
     }
 }
 
+impl State {
+    /// The daemon connection is gone.
+    #[cfg(test)]
+    pub(crate) fn observe_disconnected(&self) {
+        *self.0.lock().unwrap() = Observation::default();
+    }
+
+    /// A connected daemon whose loaded-session read has not finished.
+    #[cfg(test)]
+    pub(crate) fn observe_incomplete(&self) {
+        let mut observation = self.0.lock().unwrap();
+        observation.connected = true;
+        observation.complete = false;
+    }
+
+    /// A complete observation of a connected daemon that has exactly these sessions loaded.
+    #[cfg(test)]
+    pub(crate) fn observe_loaded(&self, sessions: &[&str]) {
+        let mut observation = self.0.lock().unwrap();
+        observation.connected = true;
+        observation.complete = true;
+        observation.rows = sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.to_string(),
+                    NativeState {
+                        session: session.to_string(),
+                        display_name: None,
+                        status: Some("idle".into()),
+                        directory: None,
+                        updated_ms: None,
+                        transport_endpoint: None,
+                    },
+                )
+            })
+            .collect();
+    }
+}
+
 struct Connection<'a>(&'a State);
 impl Drop for Connection<'_> {
     fn drop(&mut self) {

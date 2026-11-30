@@ -240,6 +240,22 @@ async fn deliver_at_tracking(
     }
 }
 
+/// Stable, machine-readable prefix of the detail on a message held for a Codex session the
+/// native daemon observation does not list yet. Documented in docs/native-sessions.md.
+pub const HELD_PREFIX: &str = "held:";
+/// The same as an SQL `LIKE` pattern, bound as a parameter.
+pub const HELD_LIKE: &str = "held:%";
+pub const HELD_DETAIL: &str = "held: the bridge does not see this session on the native Codex daemon (it is not connected, its session list is not complete, or the session is not on it); delivered when the session appears";
+
+/// Why a send to a Codex session the bridge cannot see is refused. The bridge delivers only
+/// through the native Codex daemon, and only to a thread that daemon has loaded. `reason` says
+/// what the bridge observed.
+pub fn not_reachable(name: &str, reason: &str) -> String {
+    format!(
+        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. To reach a Codex chat running in Orca another way, use `orca orchestration send --to orca_session_id:<its Orca session id>`"
+    )
+}
+
 pub(crate) async fn deliver(msg: &Message, text: &str) -> Outcome {
     deliver_guarded(msg, text, None).await
 }

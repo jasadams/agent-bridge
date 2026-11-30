@@ -60,13 +60,14 @@ pub(super) fn write_result(tool: &str, mut value: Value, verbose: bool) -> Value
         return value;
     }
 
-    // A send held for an offline session says so: pending alone cannot tell it from a send in
+    // A send held for an offline or not-yet-listed session says so: pending alone cannot tell it from a send in
     // progress. Only that stable marker is kept; other details stay in `get_message`.
     let mut value = value;
     if tool == "send_message"
-        && !value["detail"]
-            .as_str()
-            .is_some_and(|detail| detail.starts_with(crate::clients::claude::OFFLINE_PREFIX))
+        && !value["detail"].as_str().is_some_and(|detail| {
+            detail.starts_with(crate::clients::claude::OFFLINE_PREFIX)
+                || detail.starts_with(crate::clients::codex::HELD_PREFIX)
+        })
         && let Some(object) = value.as_object_mut()
     {
         object.remove("detail");
@@ -347,6 +348,11 @@ mod tests {
         assert_eq!(
             write_result("send_message", held, false),
             json!({"id":"m","state":"pending","detail":crate::clients::claude::OFFLINE_DETAIL})
+        );
+        let codex = json!({"id":"m","state":"pending","detail":crate::clients::codex::HELD_DETAIL,"body":"x"});
+        assert_eq!(
+            write_result("send_message", codex, false),
+            json!({"id":"m","state":"pending","detail":crate::clients::codex::HELD_DETAIL})
         );
         let other = json!({"id":"m","state":"failed","detail":"some long diagnostic"});
         assert_eq!(
