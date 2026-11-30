@@ -240,6 +240,16 @@ async fn deliver_at_tracking(
     }
 }
 
+/// Why a send to a Codex session the bridge cannot see is refused. The bridge delivers only
+/// through the native Codex daemon, and only to a thread that daemon has loaded. A Codex chat
+/// that is not hosted by that daemon (a plain `codex` terminal session keeps its server in its
+/// own process) is never on it, so a held message would wait forever. `reason` says what the bridge observed.
+pub fn not_reachable(name: &str, reason: &str) -> String {
+    format!(
+        "Recipient {name} is not reachable: {reason}, so the bridge cannot deliver to it and the message was not stored. A Codex chat that is not hosted by that daemon, such as a plain `codex` terminal session or an Orca chat, cannot receive Agent Bridge messages; send it with `orca orchestration send --to orca_session_id:<its Orca session id>` instead"
+    )
+}
+
 pub(crate) async fn deliver(msg: &Message, text: &str) -> Outcome {
     deliver_guarded(msg, text, None).await
 }

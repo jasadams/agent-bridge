@@ -37,6 +37,22 @@ receiving messages do not depend on trusting the optional hooks. See the
 [official Codex documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 for MCP client configuration.
 
+A send to a Codex session is accepted only when the native daemon the bridge reads has
+that session loaded. Otherwise it is refused at once, without being stored
+(`persisted: false`), with an error that begins `Recipient <name> is not reachable` and
+says which of two things the bridge saw: it has no connection to a native Codex daemon,
+or the daemon does not have the session loaded. A queued message is never claimed until
+the daemon shows its session, so storing one for a session it cannot show would leave it
+`pending` for ever with no attempt and no detail. The usual cause is a Codex chat the shared
+daemon does not host, such as a plain `codex` terminal session, which keeps its server in
+its own process and never appears on the daemon (the same applies to a chat started by Orca
+that the daemon does not show). Such a chat can still send through the MCP tools; to reach it, use Orca's own
+messaging: `orca orchestration send --to orca_session_id:<its Orca session id>`. A board
+message input whose owner is such a session is refused the same way (`503`,
+`unavailable`). A message already accepted before the daemon went away stays queued until
+it returns. While the daemon is still reading its loaded sessions (`codex_discovery` shows
+the read is incomplete) a send is accepted and held for that short time.
+
 On Codex 0.165.0, verified active threads that support direct input receive peer
 handoffs through their current turn's native steer path. Idle or unsupported-capability
 threads retain native queuing, which may wait for the whole active turn to finish.
