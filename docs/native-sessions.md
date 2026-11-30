@@ -48,8 +48,7 @@ decided from what the bridge sees at that moment (`codex_discovery` in `agent-br
   does not list the session, and names the alternative for a Codex chat running in Orca:
   `orca orchestration send --to orca_session_id:<its Orca session id>`. A plain `codex`
   terminal session keeps its server in its own process and never appears on the daemon
-  (observed with Codex 0.166), so
-  it is refused this way; the session can still send through the MCP tools. A board message
+  (observed with Codex 0.166), so it is refused this way; the session can still send through the MCP tools. A board message
   input whose owner is such a session is refused the same way (`503`, `unavailable`).
 - **Held:** the daemon is not connected (the broker has just started, or the daemon is
   restarting; the observer retries every 1 to 15 seconds), or its session list is not

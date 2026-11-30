@@ -243,7 +243,9 @@ async fn deliver_at_tracking(
 /// Stable, machine-readable prefix of the detail on a message held for a Codex session the
 /// native daemon observation does not list yet. Documented in docs/native-sessions.md.
 pub const HELD_PREFIX: &str = "held:";
-pub const HELD_DETAIL: &str = "held: the bridge did not see this session on the native Codex daemon when this was sent (the daemon was not connected or its session list was not complete); delivered when the session appears";
+/// The same as an SQL `LIKE` pattern, bound as a parameter.
+pub const HELD_LIKE: &str = "held:%";
+pub const HELD_DETAIL: &str = "held: the bridge did not see this session on the native Codex daemon when this was sent (it was not connected, its session list was not complete, or the session had just left it); delivered when the session appears";
 
 /// Why a send to a Codex session the bridge cannot see is refused. The bridge delivers only
 /// through the native Codex daemon, and only to a thread that daemon has loaded. `reason` says

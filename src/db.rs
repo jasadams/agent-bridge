@@ -1152,8 +1152,8 @@ impl Db {
                 }
             }
             self.conn.execute(
-                "UPDATE messages SET state='sending',updated=?1,detail=CASE WHEN detail LIKE 'held:%' THEN NULL ELSE detail END WHERE id=?2 AND state IN ('queued','uncertain')",
-                params![time, id],
+                "UPDATE messages SET state='sending',updated=?1,detail=CASE WHEN detail LIKE ?3 THEN NULL ELSE detail END WHERE id=?2 AND state IN ('queued','uncertain')",
+                params![time, id, crate::clients::codex::HELD_LIKE],
             )?;
             let msg = self.get(&id)?;
             let agent = Agent {
