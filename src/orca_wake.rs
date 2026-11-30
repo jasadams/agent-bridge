@@ -141,14 +141,14 @@ pub struct Wakes {
 }
 
 impl Wakes {
-    /// Queue a wake, or add `done` to the waiting wake for the same recipient and note.
+    /// Queue a wake, or add `done` to the waiting wake for the same sender chat, recipient and note.
     /// Returns at once; `done` runs on the worker thread when the wake has been sent or failed.
     pub fn submit(self: &Arc<Self>, cli: &Path, from: &str, to: &str, note: Note, done: Done) {
         let mut state = self.state.lock().unwrap();
         if let Some(job) = state
             .waiting
             .iter_mut()
-            .find(|job| job.to == to && job.note == note && job.cli == cli)
+            .find(|job| job.to == to && job.from == from && job.note == note && job.cli == cli)
         {
             job.done.push(done);
             return;
@@ -182,7 +182,12 @@ impl Wakes {
             let result = wake(&job.cli, &job.from, &job.to, job.note, DEADLINE)
                 .map_err(|error| format!("{error:#}"));
             for done in job.done {
-                done(result.clone());
+                // A callback that panics must not stop the worker for every later wake.
+                let result = result.clone();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result))).is_err()
+                {
+                    eprintln!("A wake callback panicked");
+                }
             }
         }
     }
@@ -256,5 +261,39 @@ mod tests {
         std::fs::write(&plain, "x").unwrap();
         assert!(!available(&plain));
         assert!(available(&script(dir.path(), "exit 0")));
+    }
+
+    #[test]
+    fn a_panicking_callback_does_not_stop_later_wakes_and_each_sender_gets_its_own_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let cli = script(
+            dir.path(),
+            &format!("echo \"$*\" >> {calls}", calls = calls.display()),
+        );
+        let wakes = Arc::new(Wakes::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        wakes.submit(
+            &cli,
+            "a",
+            "b",
+            Note::Resume,
+            Box::new(|_| panic!("callback")),
+        );
+        for from in ["c", "d"] {
+            let tx = tx.clone();
+            wakes.submit(
+                &cli,
+                from,
+                "b",
+                Note::Resume,
+                Box::new(move |result| tx.send(result).unwrap()),
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), Ok(()));
+        }
+        let recorded = std::fs::read_to_string(&calls).unwrap();
+        assert!(recorded.contains("orca_session_id:c") && recorded.contains("orca_session_id:d"));
     }
 }

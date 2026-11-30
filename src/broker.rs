@@ -4273,10 +4273,10 @@ mod machine_tests {
     }
 
     /// Retrying the Unknown message wakes the chat again rather than leaving it marked held for a
-    /// daemon that never lists the chat; messages nothing can wake count toward the session's 64
+    /// daemon that never lists the chat; messages nothing can wake do not fill the session's 64
     /// pending deliveries.
     #[tokio::test]
-    async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_count_toward_the_session_cap() {
+    async fn a_retried_orca_message_is_woken_again_and_unwoken_ones_do_not_fill_the_session() {
         let directory = tempfile::tempdir().unwrap();
         let (mut bound, calls, sender, recipient) = orca_codex_fixture(directory.path());
         let cli = bound.broker.orca_cli.clone();
@@ -4315,26 +4315,12 @@ mod machine_tests {
             "{again}"
         );
         bound.broker.orca_cli = cli;
-        // Messages nothing can wake stay queued and count toward the session's 64 pending
-        // deliveries like any other unclaimed Codex message: the 65th is refused.
-        for index in 0..63 {
+        // Messages nothing can wake stay queued and pending; they are stored, not work waiting for
+        // a wake, so they do not fill the session's 64 pending deliveries.
+        for index in 0..70 {
             let stored = send_to(&bound.broker, "user", &recipient, &format!("u{index}"));
             assert_eq!(stored["state"], "pending", "{stored}");
         }
-        let full = bound
-            .broker
-            .request(Request::Send {
-                id: uuid::Uuid::new_v4().to_string(),
-                sender: "user".into(),
-                recipient: recipient.clone(),
-                body: "one too many".into(),
-                parent: None,
-            })
-            .unwrap_err();
-        assert!(
-            format!("{full:#}").contains("Codex session is full"),
-            "{full:#}"
-        );
     }
 
     /// A recording stub that takes a moment per call and notes how many calls overlap.

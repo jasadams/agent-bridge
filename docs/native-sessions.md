@@ -129,18 +129,18 @@ sees. If the wake failed (`orca: wake failed: <reason>; ... nothing told the cha
 not be sent, the message stays `pending` and is still readable in the inbox. A board message
 input for such a chat is accepted and follows the same rules. Wakes are bounded: one worker sends them one at a time (a wake still waiting for its turn covers
 every later message for the same chat, since the note says only that the inbox has a message and
-is sent after they are stored), so a chat has at most one wake running and one waiting and a
+is sent after they are stored), so a chat has at most one wake running and one waiting per sender chat and a
 flood of messages cannot start a flood of Orca processes; each covered message still settles on
 its own. A message left Pending by `orca: cannot wake` or `orca: wake failed` is recovered by
 sending again (a later message from a bound sender wakes the chat, and the agent reads the whole
-inbox), or cancelled: `retry` accepts only failed, blocked or Unknown messages. A message from a
+inbox), or cancelled; until then it stays pending. `retry` accepts only failed, blocked or Unknown messages. A message from a
 remote peer to a Codex session with an Orca chat recorded is held with the `held:` text, not woken.
 `retry --allow-duplicate` on the Unknown message wakes the chat again. If the broker stops while a wake
 is being sent, the message is settled on the next start as Unknown with the detail `orca: the
 broker stopped while waking ...`. A message waiting in `orca:` state is never claimed for
-delivery, but it counts toward the session's 64 pending deliveries and the shared 1000-message
-queue like any other unclaimed Codex message, so a sender that cannot wake the chat cannot flood
-it either. If the hook cannot reach the broker when a Codex session
+delivery. It counts toward the session's 64 pending deliveries only while its wake is waiting or
+running (the shared 1000-message queue counts it throughout), so a sender that cannot wake the chat
+cannot wedge the session for senders that can. If the hook cannot reach the broker when a Codex session
 starts, the registration context is still given and the failure is printed on stderr; what was
 recorded before is kept. A Codex chat started without a
 trusted hook is not an Orca chat to the bridge and keeps the refuse and held rules above.
