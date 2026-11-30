@@ -3753,6 +3753,58 @@ mod machine_tests {
     }
 
     #[tokio::test]
+    async fn a_queued_codex_message_the_daemon_stops_listing_or_that_is_retried_says_it_is_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let bound = Broker::bind(directory.path().join("state"), "/missing/codex".into()).unwrap();
+        let broker = &bound.broker;
+        let (sender, _listener) = codex_sender(directory.path(), broker);
+        let session = "01a22979-4139-7091-840e-c03c87322794";
+        let other = "11a22979-4139-7091-840e-c03c87322794";
+        let claim = || {
+            let readiness = broker.native_readiness();
+            broker
+                .db
+                .lock()
+                .unwrap()
+                .claim_excluding_codex(&[], Some(&readiness))
+                .unwrap()
+        };
+        let detail =
+            |id: &str| broker.request(Request::Get { id: id.into() }).unwrap()["detail"].clone();
+        // Listed when sent (no note), then dropped by the daemon before it is claimed.
+        broker.codex_state.observe_loaded(&[session]);
+        let id = uuid::Uuid::new_v4().to_string();
+        let sent = send_to_codex(broker, &sender, session, &id).unwrap();
+        assert!(sent["detail"].is_null(), "{sent}");
+        broker.codex_state.observe_loaded(&[other]);
+        assert!(claim().is_none());
+        assert_eq!(detail(&id), crate::clients::codex::HELD_DETAIL);
+        // Listed again: claimed, the note is cleared, and delivery fails definitely.
+        broker.codex_state.observe_loaded(&[session]);
+        let (message, _) = claim().unwrap();
+        assert_eq!(message.id, id);
+        assert!(detail(&id).is_null());
+        broker
+            .db
+            .lock()
+            .unwrap()
+            .finish(&id, "failed", "native rejected")
+            .unwrap();
+        // Retried while the session is not listed: pending again, and it says why.
+        broker.codex_state.observe_loaded(&[other]);
+        let retried = broker
+            .request(Request::Retry {
+                id: id.clone(),
+                allow_duplicate: false,
+            })
+            .unwrap();
+        assert_eq!(retried["state"], "pending", "{retried}");
+        assert!(retried["detail"].is_null(), "{retried}");
+        assert!(claim().is_none());
+        assert_eq!(detail(&id), crate::clients::codex::HELD_DETAIL);
+    }
+
+    #[tokio::test]
     async fn a_board_message_input_follows_the_same_codex_rule() {
         use crate::board_messages::Submission;
         let directory = tempfile::tempdir().unwrap();

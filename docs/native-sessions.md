@@ -49,12 +49,17 @@ decided from what the bridge sees at that moment (`codex_discovery` in `agent-br
   `orca orchestration send --to orca_session_id:<its Orca session id>`. A plain `codex`
   terminal session keeps its server in its own process and never appears on the daemon
   (observed with Codex 0.166), so it is refused this way; the session can still send through the MCP tools. A board message
-  input whose owner is such a session is refused the same way (`503`, `unavailable`).
+  input whose owner is such a session is refused the same way (`503`, `unavailable`). A real
+  daemon thread that has been unloaded (an idle thread dropped from the daemon's loaded list)
+  is refused too while the daemon is connected with a complete listing: resume the thread
+  and send again, or use `orca orchestration send`.
 - **Held:** the daemon is not connected (the broker has just started, or the daemon is
   restarting; the observer retries every 1 to 15 seconds), or its session list is not
   complete. This usually passes by itself, so the message is stored as `pending` with the detail
-  `held: the bridge did not see this session on the native Codex daemon when this was sent ...` (match on
-  the `held:` prefix). It is in the send response and in `get_message`, and the message is
+  `held: the bridge does not see this session on the native Codex daemon ...` (match on
+  the `held:` prefix). It is in the send response and in `get_message`. A queued message the daemon stops listing
+  after it was accepted, or one you retry while the session is not listed, gets the same
+  detail the next time the dispatcher looks at it. The message is
   delivered once the session appears, in send order. Claiming the message for delivery
   clears the detail and the delivery outcome replaces it. A held message has no expiry. If the session never appears (for example the daemon is
   connected but never hosts it, or a failed read of one thread keeps the list incomplete)

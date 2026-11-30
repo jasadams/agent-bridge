@@ -1069,6 +1069,11 @@ impl Db {
                     !ready.contains(&(provider.label().to_string(), session.clone()))
                 })
             {
+                // A queued Codex message the observer does not list says so, whether it was
+                // listed when sent, was retried, or was stored before this note existed.
+                if provider == Provider::Codex {
+                    self.hold_note(&id, crate::clients::codex::HELD_DETAIL)?;
+                }
                 continue;
             }
             let alias_fence: bool = self.conn.query_row(
