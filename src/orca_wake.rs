@@ -160,10 +160,24 @@ impl Wakes {
             note,
             done: vec![done],
         });
-        if !state.running {
-            state.running = true;
-            let wakes = self.clone();
-            std::thread::spawn(move || wakes.drain());
+        if state.running {
+            return;
+        }
+        state.running = true;
+        let wakes = self.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("orca-wake".into())
+            .spawn(move || wakes.drain())
+        {
+            // No worker will drain the queue: take the job just queued back out, so it is
+            // settled as failed rather than waiting for a worker that does not exist.
+            state.running = false;
+            let job = state.waiting.pop_back().expect("the job was just queued");
+            drop(state);
+            let message = format!("could not start the wake worker: {error}");
+            for done in job.done {
+                done(Err(message.clone()));
+            }
         }
     }
 

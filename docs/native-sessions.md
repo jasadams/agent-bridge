@@ -117,8 +117,10 @@ wrote: for a Codex chat, "Your Agent Bridge inbox has a message waiting. It is n
 this chat: read it with the Agent Bridge list_messages tool, passing your own registered Agent
 Bridge name as agent, and then act on it like any peer message." The agent reads the message,
 with its sender and provenance, with `list_messages` (or `agent-bridge history`); the wake costs
-one model turn. Unlike a Claude chat there is no "session came back" signal, so each accepted
-message sends its own note.
+one model turn. Unlike a Claude chat there is no "session came back" signal, so there is no outage to
+wake once: each message gets a wake, except that messages sent while a wake for the same sender
+chat and recipient is still waiting for its turn share that one note. A message sent while that
+wake is already running gets a wake of its own.
 
 What the sender sees: the send returns `pending` with the `orca: queued ...` detail; once Orca
 accepted the note, `get_message` shows state `unknown` with the detail `orca: woke the Codex
@@ -140,7 +142,12 @@ is being sent, the message is settled on the next start as Unknown with the deta
 broker stopped while waking ...`. A message waiting in `orca:` state is never claimed for
 delivery. It counts toward the session's 64 pending deliveries only while its wake is waiting or
 running (the shared 1000-message queue counts it throughout), so a sender that cannot wake the chat
-cannot wedge the session for senders that can. If the hook cannot reach the broker when a Codex session
+cannot wedge the session for senders that can. **Known limit:** messages that cannot be woken (the
+board's `user`, an OpenCode or Inbox sender, no Orca CLI, a failed wake) are not counted in the 64 but
+are in the shared 1000-message queue, so one chat can fill the queue for everyone (reproduced with
+1100 board sends), as offline Claude messages can; cancelling them clears it. If the process stops
+while a wake is waiting or running, the message is settled on the next start as Unknown (the chat may
+have been told). If the hook cannot reach the broker when a Codex session
 starts, the registration context is still given and the failure is printed on stderr; what was
 recorded before is kept. A Codex chat started without a
 trusted hook is not an Orca chat to the bridge and keeps the refuse and held rules above.
@@ -200,7 +207,10 @@ a UUID. When a message is held for a session with a recorded Orca ID, and the se
 itself a bound Claude or Codex session running in Orca, the broker runs the installed Orca CLI,
 `/Applications/Orca.app/Contents/Resources/bin/orca orchestration send --from <sender's
 Orca ID> --to <recipient's Orca ID>`, once per outage (10 s limit, whole process group
-ended on timeout, off the database lock; the next send retries only if the call failed).
+ended on timeout, off the database lock; the next send retries only if the call failed). Every wake, Claude
+or Codex, goes through one worker that sends them one at a time in the order they were queued, so a
+wake can wait behind others: with an Orca that does not answer, each wake ahead of it costs up to the
+10 s limit.
 That fixed location is the only supported one: nothing a session reports is ever run, and
 the command gets only `HOME` and a fixed `PATH` in the root directory. If the file is not
 there, the detail says `cannot wake: Orca CLI not found`. The note is fixed text, "Your
@@ -218,7 +228,8 @@ needs the backup the update makes.
 
 Trust: any process running as the same user can already forge a session's registration. With
 the Orca ID recorded, such a process can also point a wake at another Orca chat or cause
-repeated wakes, each costing one model turn in the woken chat. That is the same trust level
+repeated wakes (bounded: one at a time, coalesced per sender chat and recipient), each costing one
+model turn in the woken chat. That is the same trust level
 as before; the note it can cause is fixed text and it cannot run anything.
 
 A send is refused without being stored (`persisted: false`) when the session has no

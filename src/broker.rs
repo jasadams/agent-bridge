@@ -4407,6 +4407,37 @@ mod machine_tests {
         );
     }
 
+    /// A message sent while a wake is running is not covered by it (that note may already have
+    /// been delivered and read): it gets a wake of its own, and both settle.
+    #[tokio::test]
+    async fn a_message_sent_while_a_wake_is_running_gets_its_own_wake() {
+        let directory = tempfile::tempdir().unwrap();
+        let (bound, _calls, sender, recipient) = orca_codex_fixture(directory.path());
+        let log = slow_orca(directory.path());
+        let broker = &bound.broker;
+        codex_hook(broker, CODEX_SESSION, Some(CODEX_ORCA));
+        let first = send_to(broker, &sender, &recipient, "first");
+        for _ in 0..500 {
+            if std::fs::read_to_string(&log).is_ok_and(|log| log.contains("start")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !std::fs::read_to_string(&log).unwrap().contains("end"),
+            "the first wake must still be running"
+        );
+        let second = send_to(broker, &sender, &recipient, "second");
+        wait_for_state(broker, first["id"].as_str().unwrap(), "unknown");
+        wait_for_state(broker, second["id"].as_str().unwrap(), "unknown");
+        let starts = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| *line == "start")
+            .count();
+        assert_eq!(starts, 2, "one wake each");
+    }
+
     /// A Codex chat in Orca is a sender kind of its own for a wake to a Claude chat; an
     /// OpenCode or Inbox sender is told it cannot wake; and when the daemon later lists a
     /// session whose message was left waiting with `orca:`, the dispatcher claims it.
